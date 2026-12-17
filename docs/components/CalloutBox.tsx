@@ -2,10 +2,11 @@ import type { ReactNode } from "react";
 
 type Variant = "info" | "warning" | "success" | "danger";
 
-const STYLES: Record<Variant, { wrapper: string; icon: ReactNode; label: string }> = {
+const STYLES: Record<Variant, { wrapper: string; code: string; icon: ReactNode; label: string }> = {
   info: {
     wrapper:
       "border-blue-400 bg-blue-50 text-blue-900 dark:border-blue-800 dark:bg-blue-950 dark:text-blue-100",
+    code: "[&_code]:bg-blue-100 [&_code]:text-blue-950 dark:[&_code]:bg-blue-900 dark:[&_code]:text-blue-50",
     icon: (
       <svg
         aria-hidden="true"
@@ -26,6 +27,7 @@ const STYLES: Record<Variant, { wrapper: string; icon: ReactNode; label: string 
   warning: {
     wrapper:
       "border-amber-400 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100",
+    code: "[&_code]:bg-amber-100 [&_code]:text-amber-950 dark:[&_code]:bg-amber-900 dark:[&_code]:text-amber-50",
     icon: (
       <svg
         aria-hidden="true"
@@ -46,6 +48,7 @@ const STYLES: Record<Variant, { wrapper: string; icon: ReactNode; label: string 
   success: {
     wrapper:
       "border-emerald-400 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100",
+    code: "[&_code]:bg-emerald-100 [&_code]:text-emerald-950 dark:[&_code]:bg-emerald-900 dark:[&_code]:text-emerald-50",
     icon: (
       <svg
         aria-hidden="true"
@@ -66,6 +69,7 @@ const STYLES: Record<Variant, { wrapper: string; icon: ReactNode; label: string 
   danger: {
     wrapper:
       "border-red-400 bg-red-50 text-red-900 dark:border-red-800 dark:bg-red-950 dark:text-red-100",
+    code: "[&_code]:bg-red-100 [&_code]:text-red-950 dark:[&_code]:bg-red-900 dark:[&_code]:text-red-50",
     icon: (
       <svg
         aria-hidden="true"
@@ -97,13 +101,20 @@ export default function CalloutBox({
 }) {
   const style = STYLES[variant];
   return (
-    <div className={`my-6 rounded-lg border-l-4 px-4 py-3 ${style.wrapper}`} role="note">
-      <p className="mb-1 flex items-center gap-2 font-semibold">
+    <div
+      className={`my-6 min-w-0 max-w-full rounded-lg border-l-4 px-4 py-3 break-words [overflow-wrap:anywhere] ${style.wrapper}`}
+      role="note"
+    >
+      <p className="mb-1 flex min-w-0 items-center gap-2 font-semibold">
         {style.icon}
         <span className="sr-only">{style.label}: </span>
-        {title ?? style.label}
+        <span className="min-w-0 break-words">{title ?? style.label}</span>
       </p>
-      <div className="text-sm leading-relaxed [&>p]:m-0 [&>p+p]:mt-2">{children}</div>
+      <div
+        className={`min-w-0 max-w-full break-words text-sm leading-relaxed [overflow-wrap:anywhere] [&>p]:m-0 [&>p+p]:mt-2 [&>ul]:mt-2 [&>ol]:mt-2 [&>ul]:pl-5 [&>ol]:pl-5 [&_li]:mt-1 [&_a]:underline [&_a]:break-words [&_code]:rounded [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.85em] ${style.code}`}
+      >
+        {children}
+      </div>
     </div>
   );
 }
