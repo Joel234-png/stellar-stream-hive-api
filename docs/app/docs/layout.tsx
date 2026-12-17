@@ -37,8 +37,12 @@ export default function DocsLayout({ children }: { children: ReactNode }) {
     <div className="mx-auto flex max-w-7xl flex-col lg:flex-row">
       <TechArticleJsonLd />
       <Sidebar />
-      <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 px-6 py-10 lg:px-12">
-        <article className="prose prose-slate mx-auto max-w-3xl dark:prose-invert prose-headings:scroll-mt-20 prose-a:text-brand-600 dark:prose-a:text-brand-400">
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="min-w-0 flex-1 scroll-pt-24 px-6 py-10 md:scroll-pt-28 lg:px-12"
+      >
+        <article className="prose prose-slate mx-auto max-w-3xl dark:prose-invert prose-headings:scroll-mt-24 md:prose-headings:scroll-mt-28 prose-a:text-brand-600 dark:prose-a:text-brand-400">
           <TestnetBanner />
           {children}
           <CopyAsMarkdown />
