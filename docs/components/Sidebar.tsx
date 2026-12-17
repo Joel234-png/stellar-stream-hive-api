@@ -107,8 +107,8 @@ export default function Sidebar() {
         ref={navRef}
         id={NAV_ID}
         aria-label="Documentation navigation"
-        className={`w-full shrink-0 border-slate-200 px-4 py-8 dark:border-slate-800 lg:sticky lg:top-16 lg:block lg:h-[calc(100vh-4rem)] lg:w-64 lg:overflow-y-auto lg:border-r ${
-          open ? "block" : "hidden"
+        className={`w-full shrink-0 overflow-y-auto border-slate-200 px-4 py-8 dark:border-slate-800 lg:sticky lg:top-16 lg:block lg:h-[calc(100vh-4rem)] lg:w-64 lg:border-r ${
+          open ? "block max-h-[calc(100vh-4rem)]" : "hidden"
         }`}
       >
       {nav.map((group) => {

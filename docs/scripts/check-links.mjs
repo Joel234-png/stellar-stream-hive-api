@@ -64,7 +64,11 @@ for (const file of pages) {
       const target = match[1];
       if (/^(https?:|mailto:)/.test(target)) continue;
 
-      const [urlPath, hash = ""] = target.split("#");
+      const hashIndex = target.indexOf("#");
+      const hash = hashIndex === -1 ? "" : target.slice(hashIndex + 1);
+      const withoutHash = hashIndex === -1 ? target : target.slice(0, hashIndex);
+      const queryIndex = withoutHash.indexOf("?");
+      const urlPath = queryIndex === -1 ? withoutHash : withoutHash.slice(0, queryIndex);
       if (urlPath && !urlPath.startsWith("/docs")) continue;
 
       const targetFile = urlPath ? routeToFile(urlPath) : file;

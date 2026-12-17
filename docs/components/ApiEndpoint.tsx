@@ -22,13 +22,15 @@ export default function ApiEndpoint({
 }) {
   return (
     <div className="my-6 rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-900">
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-start gap-3">
         <span
-          className={`inline-flex items-center rounded px-2 py-1 text-xs font-bold tracking-wide ${METHOD_STYLES[method]}`}
+          className={`inline-flex shrink-0 items-center rounded px-2 py-1 text-xs font-bold tracking-wide ${METHOD_STYLES[method]}`}
         >
           {method}
         </span>
-        <code className="font-mono text-sm text-slate-900 dark:text-slate-100">{path}</code>
+        <code className="min-w-0 flex-1 whitespace-normal break-words font-mono text-sm text-slate-900 [overflow-wrap:anywhere] select-text dark:text-slate-100">
+          {path}
+        </code>
       </div>
       {description ? (
         <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">{description}</p>
