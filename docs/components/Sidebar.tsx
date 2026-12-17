@@ -13,6 +13,14 @@ function groupId(title: string): string {
   return `docs-sidebar-group-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
 }
 
+function isItemActive(pathname: string, href: string): boolean {
+  const currentPath = pathname.split(/[?#]/)[0];
+  const targetPath = href.split(/[?#]/)[0];
+  return (
+    currentPath === targetPath || currentPath.startsWith(`${targetPath}/`)
+  );
+}
+
 function readCollapsedGroups(): string[] {
   try {
     const raw = window.localStorage.getItem(COLLAPSED_GROUPS_KEY);
@@ -106,14 +114,14 @@ export default function Sidebar() {
       <nav
         ref={navRef}
         id={NAV_ID}
-        aria-label="Documentation navigation"
+        aria-label="Docs sidebar navigation"
         className={`w-full shrink-0 border-slate-200 px-4 py-8 dark:border-slate-800 lg:sticky lg:top-16 lg:block lg:h-[calc(100vh-4rem)] lg:w-64 lg:overflow-y-auto lg:border-r ${
           open ? "block" : "hidden"
         }`}
       >
       {nav.map((group) => {
-        const containsActive = group.items.some(
-          (item) => pathname === item.href,
+        const containsActive = group.items.some((item) =>
+          isItemActive(pathname, item.href),
         );
         const expanded =
           containsActive || !collapsedGroups.includes(group.title);
@@ -136,7 +144,7 @@ export default function Sidebar() {
             </h2>
             <ul id={panelId} hidden={!expanded} className="space-y-1">
               {group.items.map((item) => {
-                const active = pathname === item.href;
+                const active = isItemActive(pathname, item.href);
                 return (
                   <li key={item.href}>
                     <Link

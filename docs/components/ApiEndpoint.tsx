@@ -15,10 +15,17 @@ export default function ApiEndpoint({
   method,
   path,
   description,
+  href,
 }: {
   method: Method;
   path: string;
   description?: string;
+  /**
+   * When provided, the route is actually openable and the path is rendered as
+   * a navigational link. When omitted, the path is treated as an illustrative
+   * code sample and rendered as non-interactive `<code>`.
+   */
+  href?: string;
 }) {
   return (
     <div className="my-6 rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-900">
@@ -28,7 +35,22 @@ export default function ApiEndpoint({
         >
           {method}
         </span>
-        <code className="font-mono text-sm text-slate-900 dark:text-slate-100">{path}</code>
+        {href ? (
+          <a
+            href={href}
+            className="rounded font-mono text-sm text-blue-700 underline decoration-blue-700/60 underline-offset-2 hover:text-blue-900 hover:decoration-blue-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-50 dark:text-blue-300 dark:decoration-blue-300/60 dark:hover:text-blue-100 dark:hover:decoration-blue-100 dark:focus-visible:ring-blue-400 dark:focus-visible:ring-offset-slate-900"
+          >
+            <code>{path}</code>
+          </a>
+        ) : (
+          <code
+            className="rounded bg-slate-200/70 px-1.5 py-0.5 font-mono text-sm text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+            aria-label={`Sample path (not a link): ${path}`}
+            title="Sample path — not a navigable link"
+          >
+            {path}
+          </code>
+        )}
       </div>
       {description ? (
         <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">{description}</p>
