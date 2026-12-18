@@ -106,6 +106,18 @@ you enter in that case -- the app trusts them for the conversion.
   on-chain schedule is the ledger numbers, not the calendar dates.
 </CalloutBox>
 
+### Why an estimated date can move slightly
+
+The app estimates a date as `current ledger + (seconds until date ÷ ~5)`. Because
+actual ledger close times drift around 5 seconds, the date shown for a given
+ledger can shift by a few seconds or minutes between page loads. To compare
+estimates over time, record:
+
+- `start_ledger`, `cliff_ledger`, and `end_ledger` for the stream
+- the current ledger sequence at the moment you looked
+- the wall-clock time (UTC) of that observation
+- the date the app displayed
+
 ## Your streams
 
 Two pages list the streams tied to your connected wallet:

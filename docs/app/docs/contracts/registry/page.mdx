@@ -204,6 +204,44 @@ Returns the ids of every stream whose last-recorded status is `Active`.
 
 - **Auth:** none (read-only).
 
+### Example: full vs. active listing
+
+Suppose streams `1`, `2`, and `3` are registered, and stream `2` has since been
+updated to `Completed`:
+
+| Call | Result |
+|---|---|
+| `get_all_streams()` | `[1, 2, 3]` |
+| `get_active_streams()` | `[1, 3]` |
+| `stream_count()` | `3` |
+
+`get_all_streams` keeps every id ever registered, while `get_active_streams`
+drops records whose last-recorded status is not `Active`.
+
+## Choosing record vs. aggregate getters
+
+Consider a dashboard that shows totals plus a table of streams:
+
+| Dashboard field | Getter |
+|---|---|
+| Total streams, active count, total streamed, total withdrawn | `get_stats` (aggregate, one read) |
+| Number of registered ids | `stream_count` (aggregate) |
+| Per-stream sender, recipient, amount, withdrawn, status | `get_stream_record` (one read per id) |
+
+Use aggregate getters for headline numbers; only read individual records for
+rows you actually display, paging ids with `get_streams_page`.
+
+## Pinning deployment details
+
+When caching or sharing a Registry observation, record:
+
+- **Contract identifier** – the Registry contract ID (`C...`) that was read.
+- **Network** – the network passphrase or name (for example, testnet or mainnet).
+- **Observed ledger** – the ledger sequence at which the read was made.
+
+Without all three, another consumer cannot tell which deployment or point in
+time the cached data reflects.
+
 ## Events emitted
 
 The Registry emits a typed event each time it changes its index, defined in its
