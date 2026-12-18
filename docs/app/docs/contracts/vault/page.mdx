@@ -189,6 +189,40 @@ repointing authority.
 - **Auth:** none (read-only).
 - **Errors:** `NotInitialized` if the Vault has not yet been initialized.
 
+## Token address lineage
+
+The same token contract address (`token`) flows through every step of a
+stream's escrow, which lets you trace funds end to end:
+
+1. **Stream creation:** the sender passes `token` to the Stream contract, which
+   calls `deposit(from, token, amount, stream_id)`. The Vault binds
+   `stream_id` to that `token`.
+2. **Deposit event:** `deposit` emits `Vec[Address(from), Address(token), I128(amount)]`
+   with the same `token`.
+3. **Release / refund:** the Stream contract passes the same `token` to
+   `release` or `refund`; a different address returns `TokenMismatch`. Their
+   events carry the same `token`.
+4. **Accounting:** `balance_of_stream(stream_id)` reports the remaining
+   balance in that token, and `total_locked(token)` includes it in the
+   per-token total.
+
+## What a verification read proves
+
+Reading the Vault's public getters lets an operator confirm a deployment's
+configuration and accounting. Always record which network (testnet or mainnet)
+and which Vault contract address you read from (see `DEPLOYMENTS.md`), since
+each deployment has independent state.
+
+| Getter | Proves |
+|---|---|
+| `get_admin()` | The admin address for this Vault deployment. |
+| `get_stream_contract()` | The only Stream contract allowed to call `release` and `refund`. |
+| `balance_of_stream(stream_id)` | The amount currently locked for that stream. |
+| `total_locked(token)` | The sum of locked balances for that token; it should equal the Vault's balance in that token. |
+
+These reads show state at the ledger they were taken; they do not prove past
+history, which comes from the `deposit`, `release`, and `refund` events.
+
 ## Events emitted
 
 The Vault emits a typed event for every custody movement, defined in its
