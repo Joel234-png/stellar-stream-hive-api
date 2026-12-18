@@ -130,6 +130,12 @@ export const nav: NavGroup[] = [
         href: "/docs/resources",
         description: "Official Stellar references and links to related projects.",
       },
+      {
+        title: "FAQ",
+        href: "/docs/faq",
+        description:
+          "Short answers to common questions about stream status, API amounts, cancellation, cliffs, backfill, and indexer readiness, with links to the full docs.",
+      },
     ],
   },
 ];
