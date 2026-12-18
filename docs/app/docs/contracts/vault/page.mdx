@@ -272,6 +272,51 @@ recipient. It is what a `cancel` would `refund` to the sender.
   moved the accrued portion out of custody.
 </CalloutBox>
 
+## Readouts after a final release
+
+When a stream's last funds leave custody, its per-stream balance drops to zero
+while the per-token total only shrinks by that stream's share. Continuing the
+[two-stream example](#reconciliation-example-two-streams-one-token) above, let
+stream 1 be fully vested and release its remaining 750 `TOKEN`:
+
+| Step | Action | `balance_of_stream(1)` | `balance_of_stream(2)` | `total_locked(TOKEN)` |
+|---|---|---|---|---|
+| 4 | (from above) | 750 | 300 | 1,050 |
+| 5 | `release` 750 `TOKEN` for stream 1 (final release) | 0 | 300 | 300 |
+
+What changes, and what does not:
+
+- `balance_of_stream(1)` becomes `0`. The entry is not deleted -- the getter
+  still answers for `stream_id = 1`, it simply reports nothing left in custody.
+  A zero balance is the normal terminal state of a fully released stream, not
+  an error.
+- `balance_of_stream(2)` is untouched at `300`: streams are accounted for
+  independently, so one stream reaching zero never affects another's balance.
+- `total_locked(TOKEN)` falls from `1,050` to `300` -- it decreases by exactly
+  the amount released (`1,050 - 750 = 300`), not to zero. The per-token total
+  only reaches `0` once *every* stream locking that token has been drained.
+
+The reconciliation checks still hold after the final release:
+
+```text
+total_locked(TOKEN) = balance_of_stream(1) + balance_of_stream(2)
+                    = 0 + 300
+                    = 300
+```
+
+1. `total_locked(TOKEN)` equals the sum of `balance_of_stream(id)` over every
+   stream that locks `TOKEN` (300 above; the drained stream contributes 0).
+2. `total_locked(TOKEN)` equals the Vault account's actual `TOKEN` balance
+   (300 above).
+
+<CalloutBox variant="info" title="Zero balance is not a closed stream">
+  `balance_of_stream(id) == 0` means the Vault holds nothing more for that
+  stream; it says nothing about the stream's lifecycle status. Read the Stream
+  contract for whether the stream is completed or cancelled, and use
+  `total_locked(token)` -- not any single stream's balance -- when checking the
+  Vault's solvency for a token.
+</CalloutBox>
+
 ## Events emitted
 
 The Vault emits a typed event for every custody movement, defined in its
