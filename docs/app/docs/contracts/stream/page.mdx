@@ -550,6 +550,67 @@ stellar contract invoke \
 
 Continue with `--offset 100`, `--offset 150`, etc. until the response is empty.
 
+#### Resuming a paged reader after interruption
+
+A long-running consumer should not restart from `offset 0` after a crash or a
+redeploy. Persist the offset of the next page together with the `id` of the
+last stream you processed, then verify that id on resume: if the list shifted
+(streams are returned in creation order, and new streams are appended at the
+end), the stored offset no longer points where you left off and the reader
+should re-scan from `0` instead of silently skipping entries.
+
+```ts
+const PAGE_SIZE = 50;
+
+type Checkpoint = { offset: number; lastStreamId: string };
+
+// Persist this after each page (file, database row, KV store, ...).
+async function loadCheckpoint(): Promise<Checkpoint> {
+  return (await store.get("streams:checkpoint")) ?? { offset: 0, lastStreamId: "" };
+}
+
+async function saveCheckpoint(checkpoint: Checkpoint): Promise<void> {
+  await store.set("streams:checkpoint", checkpoint);
+}
+
+async function readAllStreams(sender: string): Promise<void> {
+  let { offset, lastStreamId } = await loadCheckpoint();
+
+  // Verify the checkpoint before trusting it: re-read the page that ends at
+  // `offset` and confirm its last entry is the stream we last processed.
+  if (offset > 0) {
+    const previous = await getStreamsBySenderPage(sender, offset - PAGE_SIZE, PAGE_SIZE);
+    const lastSeen = previous.at(-1)?.id;
+    if (lastSeen !== lastStreamId) {
+      // The list changed under us -- start over rather than skip streams.
+      offset = 0;
+      lastStreamId = "";
+      await saveCheckpoint({ offset, lastStreamId });
+    }
+  }
+
+  for (;;) {
+    const page = await getStreamsBySenderPage(sender, offset, PAGE_SIZE);
+    if (page.length === 0) break;
+
+    for (const stream of page) {
+      await handleStream(stream);
+      lastStreamId = stream.id;
+    }
+
+    offset += page.length;
+    await saveCheckpoint({ offset, lastStreamId });
+  }
+}
+```
+
+`getStreamsBySenderPage` is a thin wrapper around the contract's
+`get_streams_by_sender_page` call (see
+[`get_streams_by_sender` / `get_streams_by_recipient`](#get_streams_by_sender--get_streams_by_recipient));
+`handleStream` is your own per-stream work. Because the checkpoint is written
+only after a whole page is processed, an interruption mid-page replays that
+page, so `handleStream` should be idempotent (keyed on `stream.id`).
+
 ### `get_status`
 
 ```rust
