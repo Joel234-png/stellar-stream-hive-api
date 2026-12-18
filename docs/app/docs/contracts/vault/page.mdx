@@ -226,6 +226,52 @@ repointing authority.
 - **Auth:** none (read-only).
 - **Errors:** `NotInitialized` if the Vault has not yet been initialized.
 
+## Escrow balance vs. recipient claimable amount
+
+The two getters answer different questions, and at a midpoint of a funded
+stream they return different numbers. `balance_of_stream` is the Vault's
+**custody** figure; the Stream contract's `withdrawable_amount` is the
+**entitlement** figure.
+
+- `balance_of_stream(stream_id)` (Vault) is the sum of deposits minus releases
+  and refunds. It is schedule-blind: it does not know about `start_ledger`,
+  `end_ledger`, or `cliff_ledger`, so it stays at the full funded amount until
+  funds actually leave custody.
+- `withdrawable_amount` (Stream) is `streamed_amount - withdrawn`, derived from
+  the schedule. See [Streaming Math](/docs/concepts/streaming-math).
+
+### Worked example: a funded stream at its midpoint
+
+Take a stream funded with `total_amount = 30_000_000_000` (300 tokens at 7
+decimals), `start_ledger = 1_000_000`, `end_ledger = 1_518_400`, no cliff
+(`cliff_ledger = start_ledger`), and `withdrawn = 0`. At the midpoint ledger
+`1_259_200`:
+
+```text
+elapsed        = 1_259_200 - 1_000_000 = 259_200
+total_duration = 1_518_400 - 1_000_000 = 518_400
+streamed_amount = (30_000_000_000 * 259_200) / 518_400 = 15_000_000_000
+```
+
+| Getter | Contract | Result | Meaning |
+|---|---|---|---|
+| `balance_of_stream(1)` | Vault | `30_000_000_000` | Everything still in custody for this stream -- nothing has been released yet. |
+| `total_locked(token)` | Vault | `30_000_000_000` | Same figure summed across all streams for the token. |
+| `streamed_amount` | Stream | `15_000_000_000` | Accrued so far by the schedule. |
+| `withdrawable_amount` | Stream | `15_000_000_000` | What the recipient may claim right now (`streamed_amount - withdrawn`). |
+
+The gap -- `30_000_000_000 - 15_000_000_000 = 15_000_000_000` -- is the
+**unstreamed remainder**: still locked in the Vault, but not yet owed to the
+recipient. It is what a `cancel` would `refund` to the sender.
+
+<CalloutBox variant="info" title="Which number to use">
+  Use `balance_of_stream` / `total_locked` for solvency and custody checks
+  (does the Vault hold what it says it holds?). Use `withdrawable_amount` for
+  "how much can the recipient withdraw right now?". They only coincide once the
+  stream is fully vested and nothing has been withdrawn, or after a release has
+  moved the accrued portion out of custody.
+</CalloutBox>
+
 ## Events emitted
 
 The Vault emits a typed event for every custody movement, defined in its
