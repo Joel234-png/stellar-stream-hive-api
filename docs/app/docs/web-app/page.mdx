@@ -204,6 +204,16 @@ Only visible to the sender, and only when the stream was created with
   shown in the confirmation dialog before signing.
 </CalloutBox>
 
+## Why the end date may come before your final claim
+
+A stream's end date is when **accrual stops**, not when funds must be claimed.
+At `end_ledger` the full `total_amount` has been earned, but nothing is sent to
+the recipient automatically. Any earned balance stays in the stream until the
+recipient withdraws it, which can be at any later time. The final claim date is
+therefore whenever the recipient makes their last withdrawal, and it can be
+days or months after the end date. Funds earned before the end date are never
+lost by claiming late.
+
 ## Troubleshooting
 
 ### "Wrong network" badge
