@@ -97,7 +97,7 @@ export default function CalloutBox({
 }) {
   const style = STYLES[variant];
   return (
-    <div className={`my-6 rounded-lg border-l-4 px-4 py-3 ${style.wrapper}`} role="note">
+    <div className={`my-6 rounded-lg border-l-4 px-4 py-3 ${style.wrapper}`}>
       <p className="mb-1 flex items-center gap-2 font-semibold">
         {style.icon}
         <span className="sr-only">{style.label}: </span>
