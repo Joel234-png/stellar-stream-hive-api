@@ -197,6 +197,82 @@ are already streaming can always be withdrawn or cancelled. This is covered by
   were fully compromised.
 </CalloutBox>
 
+## Indexed state is not on-chain confirmation
+
+The indexer API reports what it has decoded from contract events so far. It
+is a convenience view, not evidence that a transaction was accepted. Only the
+network ledger is authoritative.
+
+**Delayed-update example.** A recipient submits `withdraw` for stream `42`.
+The transaction is included in ledger `N` and its result is `SUCCESS`. The
+indexer polls events on an interval, so for a few seconds
+`GET /streams/42` still returns the old `withdrawn` value. During that window
+the API and the chain disagree, and the chain is correct. The reverse can also
+happen: if the indexer restarts with in-memory state, it can briefly report
+nothing for a stream that exists on chain.
+
+- To confirm acceptance, look up the transaction hash on a testnet explorer or
+  Horizon/RPC and check the ledger number and result code.
+- To read current stream state, call `get_stream` on the Stream contract.
+- Treat indexer data as eventually consistent. Do not use the absence of an
+  indexed update as proof that a transaction failed.
+
+## Testnet signature review checklist
+
+Before you sign a stream operation, read the transaction your wallet shows
+you and check these public attributes:
+
+- [ ] **Network:** the network passphrase is Stellar **testnet**
+      (`Test SDF Network ; September 2015`), not mainnet.
+- [ ] **Destination contract:** the invoked contract ID matches the Stream
+      contract ID listed in
+      [DEPLOYMENTS.md](https://github.com/Stellar-Hive/stellar-stream-hive-contract/blob/main/DEPLOYMENTS.md).
+- [ ] **Method:** the function name matches what you meant to do, for example
+      `create_stream`, `withdraw` or `cancel_stream`.
+- [ ] **Token:** the token address argument is the asset contract you expect.
+- [ ] **Amount:** the amount argument matches the amount you entered, in the
+      token's smallest units (7 decimals for Stellar assets).
+
+If any attribute does not match, reject the signature.
+
+## Sender and recipient permissions: a two-wallet walkthrough
+
+Each signed operation is authorized by one role. The same account can hold
+different permissions on different streams. Take two testnet wallets,
+**Alice** (sender) and **Bob** (recipient):
+
+| Step | Operation | Who signs | Role | Why |
+|---|---|---|---|---|
+| 1 | `create_stream` (Alice to Bob) | Alice | Sender | `sender.require_auth()` authorizes the deposit from Alice's balance |
+| 2 | `withdraw` / `withdraw_max` | Bob | Recipient | `recipient.require_auth()`; only the recipient can pull vested funds |
+| 3 | Alice tries `withdraw` on the same stream | Rejected | None | Alice is not the recipient, so the auth check fails |
+| 4 | `cancel_stream` | Alice | Sender | `sender.require_auth()` plus the `cancellable` check |
+| 5 | Bob tries `cancel_stream` | Rejected | None | Bob is not the sender |
+
+If Bob later creates a stream to Alice, the roles swap for that stream. Bob
+signs as sender and Alice signs as recipient. Permissions come from the
+stream's stored `sender` and `recipient`, not from the account.
+
+## Deployment status vs. external audit
+
+A recorded deployment and an audit are different claims. A deployment record
+says that a contract with a given ID exists on a network. It says nothing
+about whether the code is safe.
+
+**To verify a recorded deployment:**
+
+1. Find the contract ID in
+   [DEPLOYMENTS.md](https://github.com/Stellar-Hive/stellar-stream-hive-contract/blob/main/DEPLOYMENTS.md).
+2. Look up that ID on a testnet explorer or with
+   `stellar contract info` and confirm the contract exists on testnet.
+3. Compare the deployed WASM hash with the hash of a build from the tagged
+   source commit.
+
+**Current audit status:** the contracts are not audited. The current status
+is kept on the [Project Status](/docs/status) page and in the contract repo's
+[README](https://github.com/Stellar-Hive/stellar-stream-hive-contract/blob/main/README.md#status).
+A successful deployment check does not change that status.
+
 ## State archival
 
 Soroban charges for ledger storage through a time-to-live (TTL), measured in
