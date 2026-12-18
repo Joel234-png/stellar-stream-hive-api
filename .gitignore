@@ -18,6 +18,17 @@
 *.env
 !.env.example
 
+## Build artifacts and test output
+**/__snapshots__/
+**/coverage/
+*.tsbuildinfo
+*.log
+
+## Docs-site generated output and tooling caches
+/docs/.lighthouseci/
+/docs/.vercel
+/docs/public/markdown/
+
 ## OS / editor
 .DS_Store
 Thumbs.db
