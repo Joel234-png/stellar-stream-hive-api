@@ -95,7 +95,10 @@ header. A common need is "all streams for an address", which means walking
 every page. The examples below follow `X-Total-Count` with `limit=200`,
 increasing `offset` until every item has been collected, and throw on a non-OK
 response using the same error shape as the `get` helper above. Pick the tab for
-your language &mdash; the choice is remembered on this device.
+your language &mdash; the choice is remembered on this device. Once you have the
+full list in hand, see
+[Grouping streams by token contract](#grouping-streams-by-token-contract)
+before summing or displaying anything per token.
 
 <Tabs group="integration-paging">
 <Tab label="TypeScript">
@@ -452,7 +455,11 @@ field. The same response also reports `synced`, `contract_configured`, and
 `indexed_streams`, so it doubles as a health check. If you'd rather not depend
 on the API for this value, you can fetch the latest ledger from Horizon or call
 `getLatestLedger` on the Soroban RPC server directly -- both are authoritative
-and give you the same ledger sequence number.
+and give you the same ledger sequence number. Note that `latest_ledger` moves
+as the network closes ledgers, so a stream can already be on chain while the
+indexer is still catching up to that ledger -- see
+[From wallet confirmation to visibility in the API](#from-wallet-confirmation-to-visibility-in-the-api)
+for how to observe that transition instead of guessing.
 
 ## Event wire format
 
@@ -461,3 +468,228 @@ XDR strings, and the indexer decodes them with `ScVal::from_xdr_base64` before
 mapping them onto the stream fields shown above. If you're decoding events
 yourself, see [API Overview: Event wire format](/docs/api/overview#event-wire-format) for what XDR and
 `ScVal` are and where Stellar documents the format.
+
+## Grouping streams by token contract
+
+Dashboards, payouts tools, and reconciliation scripts almost always want to
+answer "how much is moving per token". The rule that keeps that answer correct:
+group by the exact token **contract address** from the `token` field of each
+`StreamView`, never by symbol or name. Two distinct token contracts on the same
+network can share the symbol "USDC" (and the same display name), and the
+contract address is the only identifier that actually separates them. The
+indexer never resolves symbols, so neither should your grouping code.
+
+The second rule follows from the first: never sum amounts across different
+token contracts into one number. Every amount field is an i128-in-stroops
+string scoped to its own token contract, so "total streamed" only means
+anything per `token` address. If you need an overall figure, report one number
+per contract address, and let the UI render them as separate rows.
+
+The example below takes the array returned by the `fetchAll` pattern from
+[Fetching every page](#fetching-every-page) (or any `StreamView[]` from a list
+endpoint), builds a `Map` keyed by the token contract address, renders each
+group as its own row, and computes per-token totals with `BigInt` arithmetic on
+the string amounts:
+
+```typescript
+// Group streams by token CONTRACT ADDRESS, not by symbol.
+// Two contracts can both advertise symbol "USDC"; they stay separate groups
+// here because the Map key is `token` (the contract address, e.g. "CA...USDC1"),
+// never the symbol. Totals are likewise keyed by contract address, so the two
+// "USDC" contracts get two separate totals rather than one merged number.
+function groupByToken(streams: StreamView[]): Map<string, StreamView[]> {
+  const groups = new Map<string, StreamView[]>();
+  for (const stream of streams) {
+    const key = stream.token; // exact contract address: "CA...USDC1" vs "CA...USDC2"
+    const bucket = groups.get(key);
+    if (bucket === undefined) {
+      groups.set(key, [stream]);
+    } else {
+      bucket.push(stream);
+    }
+  }
+  return groups;
+}
+
+interface TokenTotals {
+  token: string;
+  streams: number;
+  totalStreamed: bigint;
+  totalWithdrawable: bigint;
+}
+
+// Per-token totals: one entry per contract address. Amounts are strings on the
+// wire, so parse each one with BigInt before adding -- and only ever add
+// amounts that share the same `token` key. Never combine stroops belonging to
+// different token contracts into a single number.
+function totalsByToken(streams: StreamView[]): TokenTotals[] {
+  const groups = groupByToken(streams);
+  const totals: TokenTotals[] = [];
+
+  for (const [token, group] of groups) {
+    let totalStreamed = 0n;
+    let totalWithdrawable = 0n;
+    for (const stream of group) {
+      // Same token address => same token contract => safe to sum.
+      totalStreamed += BigInt(stream.streamed_amount);
+      totalWithdrawable += BigInt(stream.withdrawable_amount);
+    }
+    totals.push({
+      token,
+      streams: group.length,
+      totalStreamed,
+      totalWithdrawable,
+    });
+  }
+  return totals;
+}
+
+// Rendering: one row per token contract address. If two contracts both carry
+// symbol "USDC", both rows appear, each with its own address and its own
+// totals -- the display may repeat the symbol, but the rows never merge.
+for (const t of totalsByToken(allForRecipient)) {
+  console.log(`${t.token}: ${t.streams} streams, streamed ${t.totalStreamed} stroops, withdrawable ${t.totalWithdrawable} stroops`);
+}
+```
+
+If you also show a symbol or name next to each row, treat it as display
+metadata resolved per contract address, and keep it out of every key, index,
+and aggregation path. When a user asks "why are there two USDC rows?", the
+answer is visible in the row itself: two different contract addresses, each
+with its own streams and totals.
+
+## From wallet confirmation to visibility in the API
+
+Writes go through the wallet and the contracts; reads come from the indexer.
+That split means a stream that is fully confirmed on chain is not yet in the
+API -- the indexer is eventually consistent and only exposes a stream after it
+has polled the ledger containing the `create` (or `withdraw`/`cancel`) events
+and applied them to its in-memory index. The table below walks the states a
+user actually sees between pressing "Confirm" in the wallet and the stream
+showing up in `GET /streams/{id}`.
+
+| State | What the user sees | Where to check | What to do |
+| --- | --- | --- | --- |
+| Submitted | The wallet shows a pending transaction with a hash such as `e3b0c442...` and "Submitting to network". | Wallet transaction view; Horizon `GET /transactions/{hash}` returns `404` or a `PENDING` result while the transaction has not yet been included. | Nothing yet. Keep the hash -- it is the handle for every later step (see [Correlating a wallet action with its public transaction ID](#correlating-a-wallet-action-with-its-public-transaction-id)). |
+| Confirmed | The wallet reports success and shows the transaction hash `e3b0c442...` and the ledger sequence it landed in (for example ledger `123456`). | Horizon or Soroban RPC `getTransaction` for that hash now returns the transaction with its ledger and result. | Nothing to withdraw or query yet; the stream exists on chain but the API has not indexed it. |
+| Waiting for indexing (indexer lag) | Your UI still returns `404` for the new stream id, or the stream's fields look stale. The on-chain facts and the API disagree. | `GET /streams/{id}` still errors or lacks the new write; `GET /ready` shows `synced: false` or a `latest_ledger` lower than the ledger the transaction landed in. Compare the two ledger numbers. | Poll, don't panic. A sane cadence is a request every 2-5 seconds with a cap on retries (for example 30 attempts) before surfacing a "taking longer than usual" state. Avoid tight loops. |
+| Visible in the API | `GET /streams/{id}` returns the stream with its `token`, `recipient`, amounts, and `status`; list endpoints include it once you reach its page. | `GET /streams/{id}` returns `200`; `GET /ready` shows `synced: true`, `contract_configured: true`, `latest_ledger` at or past the transaction's ledger, and `indexed_streams` incremented. | Resume normal reads. Totals over lists should use the grouping rules in [Grouping streams by token contract](#grouping-streams-by-token-contract). |
+
+The two observability hooks worth wiring into your own UI are exactly those
+referenced above: `GET /ready` (whose `latest_ledger`, `synced`,
+`contract_configured`, and `indexed_streams` fields tell you where the indexer
+is relative to the network) and the absence-then-presence of the stream in
+`GET /streams/{id}`. Between confirmation and visibility, the honest message to
+a user is "confirmed on chain, waiting for the indexer", not an error.
+
+## Switching between test deployments: integration checklist
+
+Testnet, futurenet, and a local standalone network each have their own Stream
+contract, its own token contracts, and their own API deployment. Every input in
+this checklist is a public, non-secret value: a public API base URL, a public
+contract `C...` address, a public network name/passphrase, and a cache
+identifier visible in your own storage. Work through it whenever you point a
+wallet, a frontend, or a script at a different deployment, or streams from the
+previous deployment will leak into the new view.
+
+- [ ] **Wallet network matches the deployment.** Confirm the wallet is
+  configured to the same Stellar network passphrase as the contracts you are
+  targeting -- for example the named passphrase of the deployment you intend to
+  use, such as the public testnet passphrase or your local network's passphrase
+  (placeholder: `"Test Network Passphrase ; 2025"`). A wallet pointed at
+  testnet cannot sign transactions for contracts deployed to futurenet or a
+  local network: submissions fail or, worse, succeed against the wrong
+  deployment's contract addresses.
+- [ ] **Contract IDs match the deployment the API indexes.** Take the Stream
+  contract address the API indexes (the deployment's `STREAM_CONTRACT_ID`,
+  surfaced via its config or implied by `GET /ready` -- `contract_configured`
+  being `true` confirms one is set) and confirm the addresses your frontend or
+  scripts use are the same. Placeholder example: API indexes
+  `CA...STREAM_TN` while your script is still configured with
+  `CA...STREAM_FU` from the previous deployment -- that mismatch must be fixed
+  before expecting any stream to appear in `/streams`.
+- [ ] **API base URL matches the deployment.** Point every client at the base
+  URL of the API that indexes the same network and contract as above
+  (placeholder: `https://api.example-testnet.example` vs
+  `https://api.example-futurenet.example`). A base URL left over from the
+  previous deployment returns a plausible, entirely different set of streams.
+- [ ] **Cached records and UI caches are cleared or scoped.** Identify the
+  caches your integration keeps (for example the browser storage key or the
+  in-memory list cache keyed by recipient address) and either clear them on
+  deployment switch or scope them by deployment (include the base URL and
+  network name in the cache identifier, placeholder key:
+  `streams:api.example-testnet.example:GABC...XYZ`). Stale stream ids and
+  amounts from the previous network must not be rendered next to fresh ones.
+- [ ] **Re-verify after the switch.** With all of the above pointing at one
+  deployment, call `GET /ready` and check `synced` and `contract_configured`
+  are `true`, then spot-check `GET /streams/{id}` for a stream id known to
+  belong to that deployment before trusting list output.
+
+## Correlating a wallet action with its public transaction ID
+
+When something goes wrong, "the user clicked Create and nothing appeared" is
+not a usable bug report. The thread that ties a wallet action to the indexed
+stream is the public transaction hash, and capturing it at submit time makes
+the rest mechanical.
+
+1. **Capture the hash at submission.** The wallet's submit call returns the
+   transaction hash (placeholder: `e3b0c442...`). Persist it next to your own
+   record of the action (who acted, which stream parameters were intended)
+   before any confirmation arrives.
+2. **After confirmation, fetch the transaction.** Use the same hash with
+   Horizon (`GET /transactions/{hash}`) or Soroban RPC (`getTransaction`) to
+   retrieve the confirmed transaction: its ledger sequence, its result, and the
+   contract events it emitted.
+3. **Match the on-chain facts to the indexed stream.** From the transaction's
+   ledger and events you get the stream id the contract created or modified,
+   plus the token contract and recipient involved. Poll `GET /streams/{id}`
+   until the indexer exposes the same stream (same id, matching `token`,
+   `recipient`, and amounts), which is the moment the loop from wallet action
+   to API visibility is closed -- see
+   [From wallet confirmation to visibility in the API](#from-wallet-confirmation-to-visibility-in-the-api).
+   Support or the operator can then reproduce the whole chain from the hash
+   alone.
+
+```typescript
+// Placeholder identifiers only -- never real secrets.
+async function correlate(
+  txHash: string, // "e3b0c442..." -- public transaction hash from the wallet
+  client: StreamHiveClient,
+  streamId: string, // "4" -- stream id emitted by the contract event
+): Promise<void> {
+  // 1) Confirmed transaction details from a public source (Horizon or Soroban
+  //    RPC getTransaction), keyed by the public hash.
+  const horizonUrl = "https://horizon-example.testnet.example";
+  const res = await fetch(`${horizonUrl}/transactions/${txHash}`);
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+  const tx = (await res.json()) as { ledger: number; successful: boolean };
+  if (!tx.successful) throw new Error("transaction failed on chain");
+
+  // 2) The same write, as the indexer sees it. Absence here is not an error
+  //    while the indexer is behind `tx.ledger`; poll, don't fail immediately.
+  const stream = await client.getStream(streamId);
+  console.log(
+    `tx ${txHash} landed in ledger ${tx.ledger}; API now exposes stream`,
+    stream.id, stream.token, stream.recipient,
+  );
+}
+```
+
+Which identifiers belong in diagnostics and operating logs, and which must
+never be logged:
+
+| Identifier | Example (placeholder) | Operating logs? |
+| --- | --- | --- |
+| Transaction hash | `e3b0c442...` | Yes -- public by design, and the primary correlation key. |
+| Ledger sequence | `123456` | Yes -- public network data. |
+| Stream id | `4` | Yes -- public, indexed data. |
+| Token / Stream contract address | `CA...USDC1`, `CA...STREAM_TN` | Yes -- public deployment identifiers. |
+| Account addresses (sender, recipient) | `GABC...XYZ`, `GDEF...UVW` | Yes -- public keys on a public ledger. |
+| Wallet secret keys | `S...` (never a real value) | **Never.** Not in logs, not in support threads. |
+| Signatures / raw signed transaction envelopes | base64 blob (never a real value) | **Never.** They authorize the transaction they accompany. |
+
+The dividing line is mechanical: anything the public ledger already exposes
+(hashes, ledger numbers, contract addresses, account addresses, stream ids) is
+safe to log and quote in diagnostics; anything that *authorizes* a transaction
+(secret keys, signatures, signed envelopes) stays out of logs entirely. If a
+log line needs a wallet, log its public `G...` address.
