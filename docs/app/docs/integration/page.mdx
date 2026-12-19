@@ -3,7 +3,7 @@ import CalloutBox from "@/components/CalloutBox";
 export const metadata = {
   title: "Integration Guide",
   description:
-    "Querying the indexer API from TypeScript, computing streamed_amount client-side, and interacting with the contracts directly.",
+    "Querying the indexer API from TypeScript, computing streamed_amount client-side, cross-checking the index against contract reads, decoding amount strings without precision loss, and refreshing without losing the last good snapshot.",
 };
 
 # Integration Guide
@@ -282,138 +282,6 @@ const streams = await fetchAllStreams(
   with `BigInt` before doing any arithmetic, as in the next section.
 </CalloutBox>
 
-## Paging through results
-
-List endpoints are paginated with `limit` and `offset` query parameters and
-report the total number of matching rows in the `X-Total-Count` response
-header. A common need is "all streams for an address", which means walking
-every page. The examples below follow `X-Total-Count` with `limit=200`,
-increasing `offset` until every item has been collected, and throw on a non-OK
-response using the same error shape as the `get` helper above. Pick the tab for
-your language &mdash; the choice is remembered on this device.
-
-<Tabs group="integration-paging">
-<Tab label="TypeScript">
-
-```typescript
-async function fetchAll<T>(path: string): Promise<T[]> {
-  const limit = 200;
-  const items: T[] = [];
-  let offset = 0;
-
-  while (true) {
-    const separator = path.includes("?") ? "&" : "?";
-    const res = await fetch(`${client["baseUrl"]}${path}${separator}limit=${limit}&offset=${offset}`);
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({}));
-      throw new Error(`${res.status} ${body.error ?? "unknown_error"}: ${body.message ?? res.statusText}`);
-    }
-
-    const page = (await res.json()) as T[];
-    items.push(...page);
-
-    const totalHeader = res.headers.get("X-Total-Count");
-    const total = totalHeader === null ? null : Number(totalHeader);
-    offset += page.length;
-
-    // Stop when the server reports we've seen everything, or when a short
-    // page tells us there is nothing left to fetch.
-    if (page.length < limit) break;
-    if (total !== null && offset >= total) break;
-  }
-
-  return items;
-}
-
-// Example: every stream paying a given recipient, across all pages.
-const allForRecipient = await fetchAll<StreamView>(
-  `/recipients/${encodeURIComponent("GABC...XYZ")}`,
-);
-```
-
-</Tab>
-<Tab label="Python">
-
-The same rule applies in Python: parse the string amounts with `int()`, never
-`float()`. This sums `withdrawable_amount` across every stream paid to one
-recipient, following the `X-Total-Count` header so it doesn't stop at the
-default page size:
-
-```python
-import requests
-
-BASE_URL = "http://localhost:8080"
-
-
-def total_withdrawable(recipient: str) -> int:
-    total, offset = 0, 0
-    while True:
-        res = requests.get(
-            f"{BASE_URL}/recipients/{recipient}",
-            params={"limit": 200, "offset": offset},
-            timeout=10,
-        )
-        res.raise_for_status()
-        page = res.json()
-        total += sum(int(stream["withdrawable_amount"]) for stream in page)
-        offset += len(page)
-        if not page or offset >= int(res.headers["X-Total-Count"]):
-            return total
-
-
-print(total_withdrawable("GDEF...UVW"))  # total in stroops
-```
-
-</Tab>
-<Tab label="Rust">
-
-The same read in Rust, using `reqwest` and `serde`. The amounts deserialize as
-`String` and are parsed into `i128`, which is the same representation the API
-uses on the wire. This reads the first page of a recipient's streams (the
-default page size is 50):
-
-```toml
-[dependencies]
-reqwest = { version = "0.12", features = ["json"] }
-serde = { version = "1", features = ["derive"] }
-tokio = { version = "1", features = ["full"] }
-```
-
-```rust
-use serde::Deserialize;
-
-#[derive(Deserialize)]
-struct StreamView {
-    id: String,
-    status: String,
-    // Amounts are i128 values serialized as strings, so parse them explicitly.
-    withdrawable_amount: String,
-}
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let streams: Vec<StreamView> = reqwest::get("http://localhost:8080/recipients/GDEF...UVW")
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-
-    let mut total: i128 = 0;
-    for stream in &streams {
-        println!(
-            "stream {} ({}): {}",
-            stream.id, stream.status, stream.withdrawable_amount
-        );
-        total += stream.withdrawable_amount.parse::<i128>()?;
-    }
-    println!("total withdrawable (stroops): {total}");
-    Ok(())
-}
-```
-
-</Tab>
-</Tabs>
-
 ## Computing `streamed_amount` client-side
 
 You don't have to trust the API's (or the contract's) computed
@@ -453,6 +321,433 @@ field. The same response also reports `synced`, `contract_configured`, and
 on the API for this value, you can fetch the latest ledger from Horizon or call
 `getLatestLedger` on the Soroban RPC server directly -- both are authoritative
 and give you the same ledger sequence number.
+
+## Cross-checking the index against the chain
+
+The indexer is a read model of the Stream contract, and every now and then
+you want proof: fetch one stream from `GET /streams/:id`, read the same
+stream from the contract, and diff the two. The contract exposes everything
+you need through pure reads -- `get_stream` returns the stored `Stream`
+struct, `get_status` returns the live status, and `streamed_amount` /
+`withdrawable_amount` return the live accrual figures (see the
+[Stream Contract](/docs/contracts/stream) reference for their signatures).
+
+The field-by-field mapping between the contract's `Stream` struct and the
+API's `StreamView` lives in one place:
+[Contract `Stream` vs API `Stream`](/docs/api/streams#contract-stream-vs-api-stream)
+on the Streams page. Use that table for which side owns which field; the
+checklist below says what you may assert when you hold both readings in
+hand.
+
+| `StreamView` field | Contract read | Expected | Why |
+|---|---|---|---|
+| `id` | `get_stream` | Must match exactly | Assigned by the contract at creation and never reused. |
+| `sender` | `get_stream` | Must match exactly | Immutable after creation (strkey form on both sides). |
+| `recipient` | `get_stream` | Must match exactly | Immutable after creation. |
+| `token` | `get_stream` | Must match exactly | Immutable after creation. |
+| `total_amount` | `get_stream` | Must match exactly | Immutable after creation; API stringifies the same `i128`. |
+| `withdrawn` | `get_stream` | Must match exactly, eventually | May lag a just-submitted withdrawal until the indexer observes its `withdraw` event (within one poll interval, 10 seconds by default). Re-check before calling it drift. |
+| `start_ledger` | `get_stream` | Must match exactly | Immutable schedule field. |
+| `end_ledger` | `get_stream` | Must match exactly | Immutable schedule field. |
+| `cliff_ledger` | `get_stream` | Must match exactly | Immutable schedule field. |
+| `cancellable` | `get_stream` | Must match exactly | Immutable flag. |
+| `status` | `get_status` | May differ near a boundary | Both sides derive it from the ledger they observe; a stream can read `active` from the API and `completed` from the contract when `end_ledger` falls between the two observations. |
+| `streamed_amount` | `streamed_amount` | May differ by a few ledgers | Each side computes accrual against its own observing ledger. |
+| `withdrawable_amount` | `withdrawable_amount` | May differ by a few ledgers | Same cause as `streamed_amount`, minus `withdrawn`. |
+| `progress_percent` | -- (API only) | May differ | Recompute it from the contract's `streamed_amount` and `total_amount` rather than comparing it directly. |
+| `created_at` | `get_stream` | Never compare | Different units: the API reports Unix seconds, the contract stores the creation ledger sequence. |
+
+The immutable rows are real assertions: if `sender` or `total_amount` ever
+differs, something is wrong on one side. The derived rows are not
+assertions, because the two observations almost never happen at the same
+ledger. The API computes live fields against the latest ledger its indexer
+observed, and the indexer only catches up every poll interval (10 seconds
+by default); a contract read computes against the ledger that closes when
+the read executes. A ledger closes roughly every 5 seconds, so even reads
+issued back-to-back are naturally a few ledgers apart. A handful of ledgers
+of accrual is therefore expected, not drift.
+
+Two more cases behave identically on both sides and are worth pinning in a
+test:
+
+- **Cancelled streams freeze accrual.** On cancellation the contract stops
+  accruing at the cancel ledger, and the indexer reports the `streamed_amount`
+  captured by the `cancel` event. After the `cancel` event is observed, both
+  sides keep reporting the same frozen figure no matter how many further
+  ledgers pass, so this row *is* assertable.
+- **A withdrawal in flight.** Between the contract executing `withdraw` and
+  the indexer observing the `withdraw` event, the API still reports the older,
+  smaller `withdrawn` (and therefore a larger `withdrawable_amount`). Wait one
+  poll interval before treating that gap as a bug.
+
+To make the comparison meaningful, pin the ledger you compare at:
+
+1. Read the current ledger once -- `GET /ready` and its `latest_ledger` field,
+   or `getLatestLedger` on the Soroban RPC server. Both report the same ledger
+   sequence number.
+2. Recompute the expectation client-side with the
+   [`streamedAmount` function above](#computing-streamed_amount-client-side),
+   passing that ledger as `currentLedger`.
+3. Take the API read and the contract read close together in time, and treat
+   small ledger-count deltas as expected rather than as drift.
+
+```typescript
+// Both readings taken moments apart; `ledger` came from GET /ready.
+function assertIndexMatchesChain(
+  apiView: StreamView,
+  onChain: {
+    totalAmount: bigint;
+    withdrawn: bigint;
+    startLedger: number;
+    endLedger: number;
+    cliffLedger: number;
+  },
+  ledger: number,
+): void {
+  // Immutable fields: exact equality, stringified amounts parsed with BigInt.
+  if (BigInt(apiView.total_amount) !== onChain.totalAmount) {
+    throw new Error("total_amount disagrees with get_stream");
+  }
+  if (apiView.start_ledger !== onChain.startLedger) {
+    throw new Error("start_ledger disagrees with get_stream");
+  }
+  // Derived fields: allow a tolerance measured in ledgers, derived from the
+  // 5-second ledger close time (accrual per ledger is known, so the delta in
+  // stroops has a hard upper bound for a given ledger gap).
+  const expected = streamedAmount(
+    BigInt(apiView.total_amount),
+    BigInt(apiView.start_ledger),
+    BigInt(apiView.end_ledger),
+    BigInt(apiView.cliff_ledger),
+    BigInt(ledger),
+  );
+  const observed = BigInt(apiView.streamed_amount);
+  const perLedger =
+    BigInt(apiView.total_amount) / BigInt(apiView.end_ledger - apiView.start_ledger);
+  const tolerance = perLedger * 10n; // ~10 ledgers of slack, well above a 10s poll + 5s close
+  if (observed > expected + tolerance || observed < expected - tolerance) {
+    throw new Error("streamed_amount drifted further than one poll interval explains");
+  }
+}
+```
+
+The tolerance above is deliberately generous: it covers a 10-second poll
+interval plus a 5-second ledger close with room to spare. Anything inside it
+is timing, not corruption.
+
+## A deterministic fixture for consumer tests
+
+Client tests shouldn't need a network or a running API. The payload below is
+exactly one valid `StreamView` as the API serializes it, and every derived
+field in it follows from its own numbers, so the fixture is self-verifying.
+It reuses the canonical 3,000 XLM 30-day payroll stream used throughout these
+docs: `total_amount` `30000000000` stroops, `start_ledger` 1000000,
+`end_ledger` 1518400 (start + 518,400 ledgers = 30 days at 5 seconds a
+ledger), and no cliff (`cliff_ledger` equals `start_ledger`). The recipient
+has already withdrawn `5000000000` stroops, and the derived fields are
+computed at **ledger 1259200** -- exactly halfway through the schedule, which
+is what makes the fixture deterministic: at that ledger
+`streamed_amount` is half of `total_amount` (`15000000000`), so
+`withdrawable_amount` is `15000000000 - 5000000000` (`10000000000`),
+`progress_percent` is `50`, and the effective `status` is `active`.
+
+<Details summary="Fixture StreamView JSON (derived fields pinned to ledger 1259200)">
+
+```json
+{
+  "id": "1",
+  "sender": "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7",
+  "recipient": "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H",
+  "token": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+  "total_amount": "30000000000",
+  "withdrawn": "5000000000",
+  "start_ledger": 1000000,
+  "end_ledger": 1518400,
+  "cliff_ledger": 1000000,
+  "cancellable": true,
+  "status": "active",
+  "created_at": 1735689600,
+  "streamed_amount": "15000000000",
+  "withdrawable_amount": "10000000000",
+  "progress_percent": 50
+}
+```
+
+</Details>
+
+The schedule was chosen so every division lands on an integer: 518,400
+ledgers split evenly by 2, and 30,000,000,000 stroops split evenly by 2 as
+well, so the multiply-before-divide formula returns `15000000000` with no
+truncation to hand-wave away. The addresses are full-length strkeys (the same
+sample keys the API's own tests use), so a consumer's strkey validation can
+run against the fixture unmodified.
+
+A consumer test only needs to assert this small set of observed values:
+
+```typescript
+const EXPECTED_IMMUTABLE = {
+  id: "1",
+  sender: "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7",
+  recipient: "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H",
+  token: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+  total_amount: "30000000000",
+  withdrawn: "5000000000",
+  start_ledger: 1000000,
+  end_ledger: 1518400,
+  cliff_ledger: 1000000,
+  cancellable: true,
+  created_at: 1735689600,
+} as const;
+
+// Derived values are only "expected" because the fixture pins the observing
+// ledger at 1259200. Don't hardcode them anywhere without pinning that ledger
+// next to them, or the fixture stops being self-verifying.
+const OBSERVED_LEDGER = 1259200;
+
+function assertFixture(view: StreamView): void {
+  // Immutable fields: exact equality.
+  for (const [field, expected] of Object.entries(EXPECTED_IMMUTABLE)) {
+    const actual = (view as unknown as Record<string, unknown>)[field];
+    if (actual !== expected) {
+      throw new Error(`fixture field ${field}: expected ${expected}, got ${String(actual)}`);
+    }
+  }
+
+  // Derived fields: exact expected values, given the pinned ledger.
+  if (BigInt(view.streamed_amount) !== 15000000000n) throw new Error("streamed_amount");
+  if (BigInt(view.withdrawable_amount) !== 10000000000n) throw new Error("withdrawable_amount");
+  if (view.progress_percent !== 50) throw new Error("progress_percent");
+  if (view.status !== "active") throw new Error("status");
+
+  // Self-check: the pinned ledger must reproduce streamed_amount exactly,
+  // using the same formula the API and the contract use.
+  const recomputed = streamedAmount(
+    BigInt(view.total_amount),
+    BigInt(view.start_ledger),
+    BigInt(view.end_ledger),
+    BigInt(view.cliff_ledger),
+    BigInt(OBSERVED_LEDGER),
+  );
+  if (recomputed !== BigInt(view.streamed_amount)) {
+    throw new Error("fixture no longer self-verifies");
+  }
+
+  // Amounts must arrive as decimal strings, never numbers.
+  if (typeof view.total_amount !== "string") throw new Error("total_amount must be a string");
+  if (typeof view.streamed_amount !== "string") throw new Error("streamed_amount must be a string");
+}
+```
+
+The `typeof` assertions are not decoration: they fail the test the day
+someone replaces the string serialization with plain JSON numbers, which is
+exactly the regression the fixture exists to catch.
+
+## Decoding amount fields without losing precision
+
+The warning callout above -- don't do arithmetic on these fields as numbers
+([API Overview: response conventions](/docs/api/overview#response-conventions))
+-- needs a mechanical answer. The decoder below returns a discriminated
+result instead of throwing, never coerces through `number`, and depends on
+nothing but a regex and `BigInt`. Amounts are decimal strings of `i128`
+integers on the wire, so anything else is a decoding failure with a specific
+reason, not a value to coerce.
+
+```typescript
+type AmountField =
+  | "total_amount"
+  | "withdrawn"
+  | "streamed_amount"
+  | "withdrawable_amount";
+
+type DecodeResult =
+  | { ok: true; value: bigint }
+  | { ok: false; reason: "not_a_string" | "not_an_integer" | "not_parseable" };
+
+// A decimal integer: either a lone "0" or digits with no leading zero.
+const DECIMAL_INTEGER = /^(0|[1-9][0-9]*)$/;
+// Characters that could belong to a JSON number but not to our integer form.
+const NUMERIC_CHARS = /^[0-9eE+.-]+$/;
+
+function decodeAmount(view: Record<string, unknown>, field: AmountField): DecodeResult {
+  const raw: unknown = view[field];
+
+  if (typeof raw !== "string") {
+    return { ok: false, reason: "not_a_string" };
+  }
+  if (DECIMAL_INTEGER.test(raw)) {
+    return { ok: true, value: BigInt(raw) };
+  }
+  // "12.5" and "1e7" are numeric-looking but not the wire format;
+  // anything else (e.g. "abc") is not parseable as an amount at all.
+  return NUMERIC_CHARS.test(raw)
+    ? { ok: false, reason: "not_an_integer" }
+    : { ok: false, reason: "not_parseable" };
+}
+```
+
+Two outcomes worth seeing concretely. First, a value beyond the safe-integer
+range, where going through `number` silently returns the wrong integer while
+the decoder returns the exact value:
+
+```typescript
+const payload: Record<string, unknown> = { total_amount: "9007199254740993" };
+
+// The silent-corruption path, shown only to name the failure mode:
+Number("9007199254740993"); // 9007199254740992 -- wrong, and no error is thrown.
+
+// The decoder's result for the same input:
+decodeAmount(payload, "total_amount");
+// { ok: true, value: 9007199254740993n }
+```
+
+Second, malformed amounts. `BigInt("12.5")` itself throws a `SyntaxError`, so
+a decoder that "just calls BigInt" turns bad input into an exception; this
+one returns the reason instead:
+
+```typescript
+decodeAmount({ total_amount: "12.5" }, "total_amount");
+// { ok: false, reason: "not_an_integer" }
+
+decodeAmount({ total_amount: "1e7" }, "total_amount");
+// { ok: false, reason: "not_an_integer" }
+
+decodeAmount({ total_amount: "abc" }, "total_amount");
+// { ok: false, reason: "not_parseable" }
+
+decodeAmount({ total_amount: 30000000000 }, "total_amount");
+// { ok: false, reason: "not_a_string" } -- a JSON number, not the wire format
+```
+
+Applying it to the fixture from the previous section, field by field:
+
+```typescript
+const fixture: Record<string, unknown> = {
+  /* the StreamView JSON from the fixture section above */
+};
+
+const AMOUNT_FIELDS: AmountField[] = [
+  "total_amount",
+  "withdrawn",
+  "streamed_amount",
+  "withdrawable_amount",
+];
+
+decodeAmount(fixture, "withdrawable_amount");
+// { ok: true, value: 10000000000n }
+
+// Decode every amount field before trusting the view; treat any
+// { ok: false, ... } exactly like a failed fetch rather than rendering it.
+const decoded = AMOUNT_FIELDS.map((field) => decodeAmount(fixture, field));
+if (decoded.some((result) => !result.ok)) {
+  throw new Error("stream view failed amount validation");
+}
+```
+
+## Refreshing in the background without losing the last good snapshot
+
+Most consumers poll: a dashboard refreshes a stream view every few seconds, a
+payroll bot re-reads before acting. When one of those refreshes fails, the
+worst outcome is a screen that goes blank or shows an error where the balances
+used to be -- the previous data was read-only indexed state and is still the
+best available rendering. Model the state so that can't happen: keep the last
+good snapshot and carry the error next to it, never instead of it.
+
+```typescript
+type StreamSnapshot = {
+  data: StreamView;
+  /** Ledger the API had observed when this snapshot was taken (GET /ready). */
+  fetchedAtLedger?: number;
+  /** Wall-clock time of the successful fetch, for staleness display. */
+  updatedAt: number;
+} | null;
+
+type RefreshState = {
+  snapshot: StreamSnapshot;
+  /** Set only when a refresh fails; cleared on the next success. */
+  error: string | null;
+};
+```
+
+The refresh routine replaces `data` only on a fully successful read -- the
+response was OK *and* its amount fields decoded -- and otherwise returns the
+previous state untouched plus the error:
+
+```typescript
+const BASE_URL = "http://localhost:8080";
+
+async function getReady(): Promise<{ latest_ledger: number }> {
+  const res = await fetch(`${BASE_URL}/ready`);
+  if (!res.ok) throw new Error(`GET /ready failed: ${res.status}`);
+  return res.json() as Promise<{ latest_ledger: number }>;
+}
+
+async function refresh(id: string, state: RefreshState): Promise<RefreshState> {
+  try {
+    const [res, ready] = await Promise.all([
+      fetch(`${BASE_URL}/streams/${encodeURIComponent(id)}`),
+      getReady(),
+    ]);
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(`${res.status} ${body.error ?? "unknown_error"}: ${body.message ?? res.statusText}`);
+    }
+
+    const data = (await res.json()) as StreamView;
+    const record = data as unknown as Record<string, unknown>;
+
+    // "Decodeable" is part of success: a view whose amount fields aren't the
+    // decimal strings the wire format promises is not rendered either.
+    for (const field of AMOUNT_FIELDS) {
+      const decoded = decodeAmount(record, field);
+      if (!decoded.ok) {
+        throw new Error(`field ${field} failed to decode: ${decoded.reason}`);
+      }
+    }
+
+    return {
+      snapshot: {
+        data,
+        fetchedAtLedger: ready.latest_ledger,
+        updatedAt: Date.now(),
+      },
+      error: null,
+    };
+  } catch (err) {
+    return {
+      snapshot: state.snapshot, // the previously rendered values stay visible
+      error: err instanceof Error ? err.message : "refresh failed",
+    };
+  }
+}
+```
+
+Usage splits into the two cases that matter. The first load has nothing to
+keep, so an error is a real error state; every later load is a refresh, and
+its failures are surfaced as a banner beside the still-visible snapshot:
+
+```typescript
+let state: RefreshState = { snapshot: null, error: null };
+
+// Initial load: on failure there is no last good snapshot, so render the
+// error as the primary state.
+state = await refresh("1", state);
+
+// Later refreshes (timer, window focus, manual retry): on failure the old
+// snapshot is still rendered and `error` explains why the numbers are stale.
+state = await refresh("1", state);
+
+// Rendering keeps both, side by side -- never `error ?? snapshot`.
+// state.snapshot.data        -> the values still on screen
+// state.snapshot.updatedAt   -> how old those values are (staleness display)
+// state.snapshot.fetchedAtLedger -> optional staleness marker from /ready
+// state.error                -> shown as a banner next to the values, or null
+```
+
+`fetchedAtLedger` is optional on purpose: `GET /ready` is one more request
+per refresh, and `latest_ledger` is only a staleness marker, not input to
+any arithmetic. Skip it when a wall-clock `updatedAt` is enough for your
+staleness display, and reach for it when you want to say "as of ledger N",
+matching the ledger the API itself computed its live fields against.
 
 ## Event wire format
 
