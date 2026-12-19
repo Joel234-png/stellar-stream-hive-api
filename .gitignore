@@ -13,6 +13,14 @@
 /docs/.turbo
 /docs/public/search-index.json
 
+## Test artifacts
+/docs/test-results/
+/docs/playwright-report/
+/docs/blob-report/
+/docs/__snapshots__/
+**/__snapshots__/
+**/*.snap
+
 ## Env
 .env
 *.env
@@ -24,6 +32,6 @@ Thumbs.db
 .vscode/
 .idea/
 *.swp
-/docs/test-results/
-/docs/playwright-report/
-/docs/blob-report/
+
+## Lighthouse / pa11y CI
+.lighthouseci/
