@@ -249,6 +249,241 @@ below. Each table is copied from that contract's `error.rs` in
 |---|---|---|
 | 1 | `AlreadyInitialized` | `initialize` was called a second time. |
 | 2 | `NotInitialized` | A function ran before `initialize`. |
-| 3 | `Unauthorized` | The cal
+| 3 | `Unauthorized` | The caller is not the expected party (e.g. a non-recipient called `withdraw`). |
+| 4 | `InvalidLedgerRange` | `start_ledger` ≥ `end_ledger`, or `cliff_ledger` is outside `[start_ledger, end_ledger]`. |
+| 5 | `ZeroAmount` | `total_amount` was `0`. |
+| 6 | `StreamNotFound` | No stream exists with that id. |
+| 7 | `StreamNotActive` | The stream was already cancelled or has not started. |
+| 8 | `NothingToWithdraw` | `withdrawable_amount` is `0` at the current ledger (cliff not yet reached, or fully withdrawn). |
+| 9 | `NotCancellable` | A cancel was attempted on a stream created with `cancellable: false`. |
+| 10 | `AlreadyCancelled` | The stream was already cancelled. |
+| 11 | `StreamEnded` | The operation requires an active stream but the end ledger has passed. |
+| 12 | `VaultError` | The Vault contract returned an error (e.g. insufficient balance on deposit). |
+| 13 | `RegistryError` | The Registry contract returned an error during stream registration. |
 
-/* … truncated 3141 chars — edit only what you need near the top … */
+### Vault contract (codes 100-109)
+
+| Code | Name | Meaning |
+|---|---|---|
+| 100 | `AlreadyInitialized` | `initialize` called a second time on the Vault. |
+| 101 | `NotInitialized` | A Vault function ran before `initialize`. |
+| 102 | `Unauthorized` | Caller is not the Stream contract. |
+| 103 | `InsufficientBalance` | The Vault does not hold enough of the token to cover the transfer. |
+| 104 | `InvalidAmount` | A zero or negative amount was passed to a Vault function. |
+| 105 | `TokenTransferFailed` | The underlying SAC `transfer` call failed (e.g. sender had insufficient XLM). |
+
+### Registry contract (codes 200-204)
+
+| Code | Name | Meaning |
+|---|---|---|
+| 200 | `AlreadyInitialized` | `initialize` called a second time on the Registry. |
+| 201 | `NotInitialized` | A Registry function ran before `initialize`. |
+| 202 | `Unauthorized` | Caller is not the Stream contract. |
+| 203 | `StreamAlreadyRegistered` | A stream with that id was already registered (duplicate create event). |
+| 204 | `StreamNotRegistered` | The Registry has no record of the given stream id. |
+
+## Troubleshooting: resetting local test configuration
+
+<CalloutBox variant="info" title="Local reset only">
+  The steps below affect only the files and identities stored on your local
+  machine. They do not touch any deployed contract on testnet or mainnet, and
+  they do not remove wallet keys managed by Freighter or any other browser
+  extension.
+</CalloutBox>
+
+When a local testnet setup drifts -- stale identities, a `.env` pointing at a
+contract that no longer exists, or an indexer in-memory state that doesn't
+match the current chain -- the fastest fix is to reset the parts that can be
+reset without touching anything remote or sensitive.
+
+### What can be reset
+
+| Item | File / location | What resetting it does | Safe to reset? |
+|---|---|---|---|
+| `STREAM_CONTRACT_ID` in `.env` | `api/.env` | Reverts to the testnet deployment address from `api/.env.example` | Yes -- only affects which contract the indexer watches |
+| `SOROBAN_RPC_URL` in `.env` | `api/.env` | Reverts to `https://soroban-testnet.stellar.org` | Yes -- remote RPC is unaffected |
+| `INDEXER_BACKFILL_LEDGERS` in `.env` | `api/.env` | Reverts to `17280` (about one day of ledgers) | Yes -- the RPC determines what history is actually available |
+| Local Stellar CLI identity (`sender` / `recipient`) | `~/.config/stellar/identity/` | Deletes the keypair stored under that name on this machine | Yes -- the testnet account itself still exists; only the local reference is removed |
+| Indexer in-memory state | (runtime only) | Restart the API process; it re-indexes from the backfill window | Yes -- no database to wipe |
+
+### What is not touched
+
+- **Your Freighter (or other wallet) seed phrase and keys** -- these live
+  entirely inside the browser extension and are unaffected by any of the steps
+  below.
+- **The deployed contracts on testnet** -- `STREAM_CONTRACT_ID`,
+  `VAULT_CONTRACT_ID`, and `REGISTRY_CONTRACT_ID` are addresses of live
+  contracts. Removing them from your `.env` does not undeploy or modify those
+  contracts in any way.
+- **Testnet account balances** -- funded testnet accounts exist on the network
+  regardless of whether you have a local keypair referencing them.
+
+### Reset steps
+
+**1. Restore `.env` to defaults:**
+
+```bash
+cp api/.env.example api/.env
+```
+
+This overwrites only `api/.env`. Edit the copy immediately if you need a
+non-default `STREAM_CONTRACT_ID` -- see
+[Deployed contract addresses](#deployed-contract-addresses) for the current
+testnet address.
+
+**2. Remove a stale local CLI identity** (replace `sender` with the identity
+name you used):
+
+```bash
+# See which identities exist
+stellar keys ls
+
+# Remove a specific one
+stellar keys rm sender
+stellar keys rm recipient
+```
+
+This deletes only the local keypair entry. The testnet account funded via
+Friendbot still exists on the network.
+
+**3. Reset the indexer's in-memory state:**
+
+Stop the running API process (Ctrl-C or `kill`) and restart it:
+
+```bash
+cd api && cargo run
+```
+
+The indexer starts with an empty in-memory index and re-reads events from the
+backfill window. No other file needs to be changed.
+
+## Troubleshooting: sharing a reproducible setup report
+
+When asking for help with a local setup issue, include the following. Paste the
+items you have; leave out anything that isn't applicable.
+
+```
+- Network: testnet / futurenet / mainnet
+- Stellar CLI version: (stellar --version)
+- API crate version: (grep '^version' api/Cargo.toml)
+- Node.js version (docs site only): (node --version)
+- SOROBAN_RPC_URL in use: (e.g. https://soroban-testnet.stellar.org)
+- STREAM_CONTRACT_ID configured: yes / no / placeholder
+- API /ready response: (curl http://localhost:8080/ready)
+- API /health response: (curl http://localhost:8080/health)
+- Relevant URL or path showing the problem:
+- Error output (paste in full, redact nothing except wallet keys):
+```
+
+<CalloutBox variant="warning" title="Never share wallet secrets">
+  Do **not** include your Freighter seed phrase, any private key (`S...`
+  strkeys), or the contents of any file under `~/.config/stellar/identity/`.
+  Those are the only values that grant signing authority over an account's
+  funds. Everything else in the report above is public read-only information.
+</CalloutBox>
+
+The report above asks for the public network name and the Soroban RPC URL
+rather than your private keys because that is all a reviewer needs to
+reproduce the issue. Component versions (`stellar --version`, the Cargo.toml
+version, Node.js) pin the exact build, and the `/ready` body tells the
+reviewer the indexer's sync state at the time of the failure.
+
+## Troubleshooting: querying another account's streams
+
+The indexer API is a public, read-only REST endpoint -- no authentication is
+required. Any account or contract address can be queried by anyone.
+
+### Prerequisites
+
+You need only the public address of the account or contract you want to look
+up. No wallet, no signing keys, and no Stellar CLI are required.
+
+- If looking up streams **sent by** an address, use `GET /senders/:address`.
+- If looking up streams **received by** an address, use `GET /recipients/:address`.
+
+Both routes accept a `G...` account strkey or a `C...` contract strkey.
+
+### Example: look up streams for a public testnet account
+
+The following uses the testnet account `GDQP2KPQGKIHYJGXNUIYOMHARUARCA7DJT5FO2FFOOKY3B2WSQHG4W37`,
+which is a well-known Stellar testnet address used in SDK examples. Substitute
+any real `G...` or `C...` address.
+
+```bash
+# Streams received by this account
+curl "http://localhost:8080/recipients/GDQP2KPQGKIHYJGXNUIYOMHARUARCA7DJT5FO2FFOOKY3B2WSQHG4W37"
+
+# Streams sent by this account
+curl "http://localhost:8080/senders/GDQP2KPQGKIHYJGXNUIYOMHARUARCA7DJT5FO2FFOOKY3B2WSQHG4W37"
+```
+
+Both return a JSON array (empty if no streams are indexed for that address).
+The `X-Total-Count` response header gives the total number of matching streams
+before any `limit`/`offset` pagination is applied -- see
+[Filtering and pagination](/docs/api/streams#filtering-and-pagination).
+
+<CalloutBox variant="info">
+  The indexer only knows about streams whose `create` event falls inside its
+  backfill window. If the account has streams that were created before that
+  window, they will not appear in the results even though they exist on-chain.
+  See [Why `/streams/:id` can 404 even for a real stream id](/docs/api/overview#why-streamsid-can-404-even-for-a-real-stream-id).
+</CalloutBox>
+
+## Troubleshooting: RPC and API process mix-ups
+
+Two distinct services are involved in every local setup: the **Soroban RPC**
+(a remote endpoint the indexer reads from) and the **local API process** (the
+Rust/Axum server you run yourself). They are not interchangeable -- each has
+its own base URL and responds to different paths.
+
+### Local API process
+
+The API process binds to `http://localhost:8080` by default (`BIND_ADDR`
+environment variable). It exposes the routes documented in this site:
+
+```bash
+# Liveness -- always returns plain text "ok" if the HTTP server is up
+curl http://localhost:8080/health
+
+# Readiness -- JSON body, always HTTP 200; read synced and contract_configured
+curl http://localhost:8080/ready
+
+# Stream index
+curl http://localhost:8080/streams
+curl http://localhost:8080/streams/1
+```
+
+If `curl http://localhost:8080/health` returns `ok`, the local API is running.
+If the connection is refused, the API process is not started -- run
+`cargo run` from `api/`.
+
+### Soroban RPC
+
+The Soroban RPC is a remote service the indexer connects to in order to read
+contract events. The public testnet RPC base is
+`https://soroban-testnet.stellar.org`. It does **not** expose `/health`,
+`/streams`, or any of the routes above. Its own API follows the
+[Soroban RPC spec](https://developers.stellar.org/docs/data/rpc/api-reference).
+
+```bash
+# Correct: check the local API's liveness endpoint
+curl http://localhost:8080/health          # → ok
+
+# Wrong: the Soroban RPC does not have a /health route
+curl https://soroban-testnet.stellar.org/health   # → 404 or connection error
+```
+
+### How to tell them apart
+
+| | Local API | Soroban RPC |
+|---|---|---|
+| Default base URL | `http://localhost:8080` | `https://soroban-testnet.stellar.org` |
+| You run it? | Yes (`cargo run` in `api/`) | No -- it is a remote service |
+| Configured via | `BIND_ADDR` env var | `SOROBAN_RPC_URL` env var |
+| Health check | `GET /health` → `ok` | No standard health endpoint |
+| Readable by | You and your browser | Only the indexer process |
+
+A common sign of a mix-up is pointing `curl` or a browser at the Soroban RPC
+URL and expecting stream data, or setting `SOROBAN_RPC_URL` to
+`http://localhost:8080` (the local API). The local API does not speak the
+Soroban RPC protocol, and the Soroban RPC does not serve stream index data.
