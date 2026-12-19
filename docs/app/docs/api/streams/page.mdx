@@ -215,6 +215,153 @@ Address path parameters on `/senders/:address` and `/recipients/:address` are
 validated: anything that is not a well-formed `G...` account or `C...`
 contract strkey returns `400 bad_request` instead of an empty list.
 
+### A scheduled stream's accrual can stay `0` for several ledgers after it goes active
+
+A stream's `status` moving from `pending` to `active` means `current_ledger
+>= start_ledger` -- it says nothing about whether `streamed_amount` has
+become nonzero yet. For a small `total_amount` spread over enough ledgers,
+integer division in [the streaming-math formula](/docs/concepts/streaming-math)
+(`total_amount * elapsed / total_duration`, truncated) can keep
+`streamed_amount` at `"0"` for a number of ledgers *after* the stream is
+already reporting `active`.
+
+Worked example: `total_amount = 5` (5 stroops -- deliberately tiny, to make
+the truncation visible), `start_ledger = 1,000,000`, `end_ledger =
+1,000,100` (a 100-ledger duration), no cliff (`cliff_ledger == start_ledger`).
+
+| `current_ledger` | elapsed | `total_amount * elapsed / total_duration` | `status` | `streamed_amount` |
+|---|---|---|---|---|
+| `999,999` | -- | -- | `pending` | `"0"` |
+| `1,000,000` | 0 | `5 * 0 / 100 = 0` | `active` | `"0"` |
+| `1,000,019` | 19 | `5 * 19 / 100 = 0.95` -> `0` | `active` | `"0"` |
+| `1,000,020` | 20 | `5 * 20 / 100 = 1` | `active` | `"1"` |
+| `1,000,100` | 100 | capped at `total_amount` | `completed` | `"5"` |
+
+The stream is `active` for 20 full ledgers (`1,000,000` through `1,000,019`)
+while `streamed_amount` still reads `"0"` -- a client that shows a progress
+bar or an accrual rate should treat `status == "active"` and
+`streamed_amount != "0"` as two separate conditions, not assume the second
+follows immediately from the first. `progress_percent` tracks the same
+truncation: it stays `0` for those same 20 ledgers, then jumps to `20` (not a
+smooth `1`-per-ledger climb), since it is computed from the same truncated
+`streamed_amount`, not an independent continuous rate.
+
+### A cancelled stream's response, with some already withdrawn before cancellation
+
+When a stream is cancelled, accrual freezes at the amount that had streamed
+at the moment of cancellation -- see [Stream view shape](#stream-view-shape)
+and the contract reference's cancellation section for the full fund split.
+The view reports that frozen amount as `streamed_amount` regardless of how
+much of it the recipient had already pulled out beforehand; `withdrawn` and
+`withdrawable_amount` move independently of `streamed_amount` once a stream
+is cancelled.
+
+Worked example: a 3,000 XLM stream (`total_amount = 30,000,000,000`
+stroops) where the recipient had already withdrawn 5,000,000,000 stroops
+before the sender cancelled it at the halfway point (15,000,000,000 stroops
+streamed):
+
+```json
+{
+  "id": "9",
+  "total_amount": "30000000000",
+  "withdrawn": "5000000000",
+  "start_ledger": 1000000,
+  "end_ledger": 1518400,
+  "cliff_ledger": 1000000,
+  "cancellable": true,
+  "status": "cancelled",
+  "streamed_amount": "15000000000",
+  "withdrawable_amount": "10000000000",
+  "progress_percent": 50
+}
+```
+
+These four numbers are internally consistent: `streamed_amount` (`15,000,000,000`)
+is what had accrued at the moment of cancellation and does not change on any
+later read, no matter how many further ledgers pass. `withdrawn`
+(`5,000,000,000`) is what the recipient had already claimed *before*
+cancellation. `withdrawable_amount` is `streamed_amount - withdrawn =
+10,000,000,000` -- the portion the recipient is still entitled to pull out
+now that the stream is cancelled. `progress_percent` is `streamed_amount /
+total_amount * 100 = 50`, and -- like `streamed_amount` itself -- is now
+frozen permanently at `50`, not recomputed against the stream's original
+schedule on later reads. The sender's refund (the remaining
+`total_amount - streamed_amount = 15,000,000,000`) is settled on-chain at
+cancellation time and is not a field on this view at all.
+
+### A stream whose schedule finished but still has an unclaimed balance
+
+`status` reaching `"completed"` is purely time-based --
+[Effective status](#effective-status) sets it as soon as `current_ledger >=
+end_ledger`, independent of whether the recipient has withdrawn anything.
+A stream can sit at `"completed"` indefinitely with a nonzero
+`withdrawable_amount` if the recipient simply hasn't claimed it yet:
+
+```json
+{
+  "id": "12",
+  "total_amount": "30000000000",
+  "withdrawn": "10000000000",
+  "start_ledger": 1000000,
+  "end_ledger": 1518400,
+  "cliff_ledger": 1000000,
+  "cancellable": true,
+  "status": "completed",
+  "streamed_amount": "30000000000",
+  "withdrawable_amount": "20000000000",
+  "progress_percent": 100
+}
+```
+
+Use two different fields depending on which question you're answering:
+
+- **"Has the vesting schedule finished?"** -- check `status == "completed"`
+  (or, equivalently, that `streamed_amount == total_amount`). This is a
+  time-based fact and does not change once reached.
+- **"Has the recipient claimed everything?"** -- check
+  `withdrawable_amount == "0"`. This is a balance-based fact, independent of
+  `status`: it can be `0` on an `active` stream that has simply kept up with
+  every withdrawal, or nonzero on a `completed` stream (as above) whose
+  recipient is behind on claiming.
+
+`status == "completed"` and `withdrawable_amount == "0"` do not imply each
+other in either direction -- check the one that matches what the UI or
+downstream logic actually needs.
+
+### Constructing list URLs safely
+
+The five query parameters in the table above ([Filtering and pagination](#filtering-and-pagination):
+`status`, `limit`, `offset`, `sort`, `order`) can all be combined on the same
+request. Building the query string by hand with string concatenation is easy
+to get wrong once more than one parameter is involved -- for example, nothing
+in these parameters' real values needs escaping today, but naive
+concatenation has no defense if a future parameter's value ever contains `&`,
+`=`, or a space. Use an encoding-aware API instead:
+
+```javascript
+const url = new URL("http://localhost:8080/streams");
+url.searchParams.set("status", "active");
+url.searchParams.set("sort", "withdrawable_amount");
+url.searchParams.set("order", "desc");
+url.searchParams.set("limit", "20");
+url.searchParams.set("offset", "40");
+
+const res = await fetch(url);
+console.log(res.headers.get("x-total-count"));
+```
+
+`URLSearchParams.set` percent-encodes each value independently, so the four
+parameters compose into one well-formed query string regardless of order:
+
+```text
+http://localhost:8080/streams?status=active&sort=withdrawable_amount&order=desc&limit=20&offset=40
+```
+
+This matches the earlier `curl` and `jq` examples byte-for-byte for these
+particular values -- the encoding-aware approach only matters once a value
+could contain a character that is special in a query string.
+
 ## `GET /streams`
 
 <ApiEndpoint method="GET" path="/streams" description="Every stream the indexer currently knows about." />
