@@ -28,6 +28,13 @@ __snapshots__/
 **/__snapshots__/
 **/*.snap
 
+## Test artifacts
+/docs/test-results/
+/docs/playwright-report/
+/docs/blob-report/
+**/__snapshots__/
+**/*.snap
+
 ## Env
 .env
 *.env
