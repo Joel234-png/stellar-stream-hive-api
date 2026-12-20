@@ -36,4 +36,16 @@ Thumbs.db
 .vscode/
 .idea/
 *.swp
-/node_modules/
+/docs/test-results/
+/docs/playwright-report/
+/docs/blob-report/
+
+## Test snapshots and coverage
+**/__snapshots__/
+**/*.snap
+coverage/
+
+## Logs and caches
+*.log
+**/.turbo
+.cache/

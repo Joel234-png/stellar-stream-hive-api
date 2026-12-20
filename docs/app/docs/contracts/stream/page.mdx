@@ -639,6 +639,73 @@ transfers to an address that cannot accept the role.
   is not returned as a `StreamError`: the host rejects the call's authorization.
 - **Events:** emits `admin_transfer`.
 
+## Reading streams
+
+### Choosing a getter
+
+Each getter answers one question. Pick the narrowest read for the job:
+
+| Question | Read | Notes |
+| --- | --- | --- |
+| Who, what token, what schedule? (metadata) | [`get_stream`](#get_stream) | Immutable fields; cache freely. |
+| What state is the stream in now? | [`get_status`](#get_status) | Live, derived from the current ledger. Do not rely on the stored `status` field. |
+| How much has accrued so far? | [`streamed_amount`](#streamed_amount) | Ignores the cliff and prior withdrawals. |
+| How much can the recipient take right now? | [`withdrawable_amount`](#withdrawable_amount) | Applies the cliff and subtracts `withdrawn`. Use this before `withdraw`. |
+
+Example workflow for a recipient dashboard: call `get_stream` once to render
+the schedule, then poll `get_status` and `withdrawable_amount` on each refresh;
+show `streamed_amount` only as a progress figure, never as a withdrawal amount.
+
+### Scheduled to active without a write
+
+Status changes are computed at read time, so a stream moves from `Pending` to
+`Active` to `Completed` without any transaction touching it. For a stream with
+`start_ledger = 1_000`, `cliff_ledger = 1_000`, `end_ledger = 2_000` and
+`total_amount = 1_000_000`, a consumer that never writes observes:
+
+| Ledger | `get_status` | `streamed_amount` | `withdrawable_amount` | Stored `status` (`get_stream`) |
+| --- | --- | --- | --- | --- |
+| 900 | `Pending` | `0` | `0` | `Pending` |
+| 1_000 | `Active` | `0` | `0` | `Pending` |
+| 1_500 | `Active` | `500_000` | `500_000` | `Pending` |
+| 2_000 | `Completed` | `1_000_000` | `1_000_000` | `Pending` |
+
+No event is emitted at ledger 1_000 or 2_000. Indexers that need these
+transitions must derive them from the ledger sequence, not wait for an event.
+
+### Stream IDs across deployments
+
+A `stream_id` is a counter local to one Stream contract instance. It is never
+reused within that deployment, but a different deployment (another network, or
+a redeploy on the same network) starts its own counter, so stream `7` on
+testnet and stream `7` on mainnet are unrelated. Public references should
+therefore carry both values, for example:
+
+```text
+network: testnet
+contract: CBSTREAM...XYZ
+stream_id: 7
+```
+
+A link containing only `stream_id: 7` would resolve to a different stream (or
+to `StreamNotFound`) once the contract address changes.
+
+### After a rejected operation
+
+A call that returns a `StreamError` writes nothing: the stream, balances and
+events are unchanged, so the same `stream_id` remains valid. Before retrying:
+
+- Refresh live values with `get_status` and `withdrawable_amount` instead of
+  reusing numbers read before the failure.
+- `ExceedsWithdrawable`: re-read `withdrawable_amount` and submit a smaller
+  `withdraw`, or use `withdraw_max`.
+- `InvalidAmount`, `InvalidTimeRange`, `InvalidCliff`: fix the inputs and send a
+  new `create_stream`; nothing was transferred.
+- `AlreadyFinalized`, `NotCancellable`, `Unauthorized`: retrying the same call
+  will fail again; check `get_status` and `get_stream` (sender, recipient,
+  `cancellable`) to choose a different action.
+- `Paused`: poll `is_paused` and resubmit once it returns `false`.
+
 ## Events emitted
 
 All three contracts publish typed events. The table below is the consolidated
