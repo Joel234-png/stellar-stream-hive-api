@@ -2,10 +2,14 @@ import type { ReactNode } from "react";
 
 type Variant = "info" | "warning" | "success" | "danger";
 
-const STYLES: Record<Variant, { wrapper: string; icon: ReactNode; label: string }> = {
+const STYLES: Record<
+  Variant,
+  { wrapper: string; link: string; icon: ReactNode; label: string }
+> = {
   info: {
     wrapper:
       "border-blue-400 bg-blue-50 text-blue-900 dark:border-blue-800 dark:bg-blue-950 dark:text-blue-100",
+    link: "[&_a]:text-blue-800 [&_a]:underline [&_a]:decoration-blue-700/60 [&_a:hover]:decoration-blue-800 [&_a]:focus-visible:outline-blue-700 dark:[&_a]:text-blue-200 dark:[&_a]:decoration-blue-300/60 dark:[&_a:hover]:decoration-blue-200 dark:[&_a]:focus-visible:outline-blue-300",
     icon: (
       <svg
         aria-hidden="true"
@@ -26,6 +30,7 @@ const STYLES: Record<Variant, { wrapper: string; icon: ReactNode; label: string 
   warning: {
     wrapper:
       "border-amber-400 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100",
+    link: "[&_a]:text-amber-800 [&_a]:underline [&_a]:decoration-amber-700/60 [&_a:hover]:decoration-amber-800 [&_a]:focus-visible:outline-amber-700 dark:[&_a]:text-amber-200 dark:[&_a]:decoration-amber-300/60 dark:[&_a:hover]:decoration-amber-200 dark:[&_a]:focus-visible:outline-amber-300",
     icon: (
       <svg
         aria-hidden="true"
@@ -46,6 +51,7 @@ const STYLES: Record<Variant, { wrapper: string; icon: ReactNode; label: string 
   success: {
     wrapper:
       "border-emerald-400 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100",
+    link: "[&_a]:text-emerald-800 [&_a]:underline [&_a]:decoration-emerald-700/60 [&_a:hover]:decoration-emerald-800 [&_a]:focus-visible:outline-emerald-700 dark:[&_a]:text-emerald-200 dark:[&_a]:decoration-emerald-300/60 dark:[&_a:hover]:decoration-emerald-200 dark:[&_a]:focus-visible:outline-emerald-300",
     icon: (
       <svg
         aria-hidden="true"
@@ -66,6 +72,7 @@ const STYLES: Record<Variant, { wrapper: string; icon: ReactNode; label: string 
   danger: {
     wrapper:
       "border-red-400 bg-red-50 text-red-900 dark:border-red-800 dark:bg-red-950 dark:text-red-100",
+    link: "[&_a]:text-red-800 [&_a]:underline [&_a]:decoration-red-700/60 [&_a:hover]:decoration-red-800 [&_a]:focus-visible:outline-red-700 dark:[&_a]:text-red-200 dark:[&_a]:decoration-red-300/60 dark:[&_a:hover]:decoration-red-200 dark:[&_a]:focus-visible:outline-red-300",
     icon: (
       <svg
         aria-hidden="true"
@@ -85,7 +92,25 @@ const STYLES: Record<Variant, { wrapper: string; icon: ReactNode; label: string 
   },
 };
 
-/** A titled, colored callout used throughout the docs for notes, warnings, and security call-outs. */
+/**
+ * A titled, colored callout used throughout the docs.
+ *
+ * Pick the variant that matches the reader's takeaway:
+ *
+ * - `info` (default) — neutral note or extra context. Use when nothing can go wrong.
+ *   Example: `<CalloutBox>Requests are rate limited to 100/min per API key.</CalloutBox>`
+ * - `warning` — caution about risky or surprising behavior. Use when the reader could
+ *   lose time or data if they skip this.
+ *   Example: `<CalloutBox variant="warning">Deleting a stream also removes its events.</CalloutBox>`
+ * - `success` — tip or best practice. Use to highlight the recommended approach.
+ *   Example: `<CalloutBox variant="success">Reuse one HTTP client across requests.</CalloutBox>`
+ * - `danger` — security or destructive-action warning. Use sparingly for irreversible
+ *   actions or credential exposure.
+ *   Example: `<CalloutBox variant="danger">Never commit your API secret to source control.</CalloutBox>`
+ *
+ * `variant` defaults to `"info"`. `title` is optional and overrides the variant's
+ * default label ("Note", "Warning", "Tip", "Security").
+ */
 export default function CalloutBox({
   variant = "info",
   title,
@@ -97,13 +122,20 @@ export default function CalloutBox({
 }) {
   const style = STYLES[variant];
   return (
-    <div className={`my-6 rounded-lg border-l-4 px-4 py-3 ${style.wrapper}`}>
-      <p className="mb-1 flex items-center gap-2 font-semibold">
+    <div
+      className={`my-6 min-w-0 max-w-full rounded-lg border-l-4 px-4 py-3 break-words [overflow-wrap:anywhere] ${style.wrapper}`}
+      role="note"
+    >
+      <p className="mb-1 flex min-w-0 items-center gap-2 font-semibold">
         {style.icon}
         <span className="sr-only">{style.label}: </span>
-        {title ?? style.label}
+        <span className="min-w-0 break-words">{title ?? style.label}</span>
       </p>
-      <div className="text-sm leading-relaxed [&>p]:m-0 [&>p+p]:mt-2">{children}</div>
+      <div
+        className={`text-sm leading-relaxed [&>p]:m-0 [&>p+p]:mt-2 [&_a]:rounded-sm [&_a]:focus-visible:outline-2 [&_a]:focus-visible:outline-offset-2 ${style.link}`}
+      >
+        {children}
+      </div>
     </div>
   );
 }
