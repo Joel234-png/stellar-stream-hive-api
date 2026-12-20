@@ -163,6 +163,43 @@ contract's own account.
 
 - **Auth:** none (read-only).
 
+## Reconciliation example: two streams, one token
+
+Consider a simple isolated setup: one Vault, one token (call it `TOKEN`), and
+two streams that both lock `TOKEN`. Nothing else touches the Vault.
+
+| Step | Action | `balance_of_stream(1)` | `balance_of_stream(2)` | `total_locked(TOKEN)` |
+|---|---|---|---|---|
+| 1 | `deposit` 1,000 `TOKEN` for stream 1 | 1,000 | 0 | 1,000 |
+| 2 | `deposit` 400 `TOKEN` for stream 2 | 1,000 | 400 | 1,400 |
+| 3 | `release` 250 `TOKEN` for stream 1 | 750 | 400 | 1,150 |
+| 4 | `refund` 100 `TOKEN` for stream 2 | 750 | 300 | 1,050 |
+
+The per-token total is simply the sum of the individual stream balances:
+
+```text
+total_locked(TOKEN) = balance_of_stream(1) + balance_of_stream(2)
+                    = 750 + 300
+                    = 1,050
+```
+
+Each `deposit` adds to the depositing stream's balance and to the token's
+total; each `release` or `refund` subtracts from the stream named by its
+`stream_id` and from the same token's total. Because both streams share one
+token, they share one `total_locked(TOKEN)` figure -- the Vault does not track
+a separate total per stream, only per stream balance plus per token total.
+
+To reconcile, check two things:
+
+1. `total_locked(TOKEN)` equals the sum of `balance_of_stream(id)` over every
+   stream that locks `TOKEN` (1,050 above).
+2. `total_locked(TOKEN)` equals the Vault contract account's actual `TOKEN`
+   balance as reported by the token contract (its SEP-41 `balance` query).
+
+If either check fails, the Vault's bookkeeping and its real custody have
+diverged. In this isolated setup there are no other tokens or streams to
+account for, so the two checks are exhaustive.
+
 ### `get_stream_contract`
 
 ```rust
@@ -188,6 +225,40 @@ repointing authority.
 
 - **Auth:** none (read-only).
 - **Errors:** `NotInitialized` if the Vault has not yet been initialized.
+
+## Token address lineage
+
+The same token contract address (`token`) flows through every step of a
+stream's escrow, which lets you trace funds end to end:
+
+1. **Stream creation:** the sender passes `token` to the Stream contract, which
+   calls `deposit(from, token, amount, stream_id)`. The Vault binds
+   `stream_id` to that `token`.
+2. **Deposit event:** `deposit` emits `Vec[Address(from), Address(token), I128(amount)]`
+   with the same `token`.
+3. **Release / refund:** the Stream contract passes the same `token` to
+   `release` or `refund`; a different address returns `TokenMismatch`. Their
+   events carry the same `token`.
+4. **Accounting:** `balance_of_stream(stream_id)` reports the remaining
+   balance in that token, and `total_locked(token)` includes it in the
+   per-token total.
+
+## What a verification read proves
+
+Reading the Vault's public getters lets an operator confirm a deployment's
+configuration and accounting. Always record which network (testnet or mainnet)
+and which Vault contract address you read from (see `DEPLOYMENTS.md`), since
+each deployment has independent state.
+
+| Getter | Proves |
+|---|---|
+| `get_admin()` | The admin address for this Vault deployment. |
+| `get_stream_contract()` | The only Stream contract allowed to call `release` and `refund`. |
+| `balance_of_stream(stream_id)` | The amount currently locked for that stream. |
+| `total_locked(token)` | The sum of locked balances for that token; it should equal the Vault's balance in that token. |
+
+These reads show state at the ledger they were taken; they do not prove past
+history, which comes from the `deposit`, `release`, and `refund` events.
 
 ## Events emitted
 

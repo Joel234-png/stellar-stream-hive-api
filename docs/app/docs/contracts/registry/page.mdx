@@ -204,6 +204,39 @@ Returns the ids of every stream whose last-recorded status is `Active`.
 
 - **Auth:** none (read-only).
 
+## Empty registry example
+
+A freshly initialized Registry with no registered streams returns zero or empty
+values from every read. The outputs below use the same formats as a populated
+Registry:
+
+| Call | Output |
+|---|---|
+| `stream_count()` | `0` |
+| `get_all_streams()` | `[]` |
+| `get_streams_page(0, 50)` | `[]` |
+| `get_active_streams()` | `[]` |
+| `get_stats()` | `{ total_streams: 0, active_streams: 0, total_streamed: 0, total_withdrawn: 0 }` |
+
+`get_stream_record(1)` on an empty Registry returns `StreamNotFound` rather
+than an empty record.
+
+## Interpreting IDs across deployments
+
+A `stream_id` is only unique within a single Registry deployment. Testnet,
+mainnet, and any redeployment each keep their own index, so the same id can
+refer to different streams. Always namespace an id by the Registry contract
+address it was read from (see `DEPLOYMENTS.md` for current addresses):
+
+```text
+<registry_contract_address>:<stream_id>
+CBQHNAXSI55GX2GN6D67GK7BHVPSLJUGZQEU7WJ5LKR5PNUCGLIMAO4K:42
+```
+
+Here `42` is the id passed to `get_stream_record(42)` on the Registry at
+`CBQHNAXS...AO4K`. Stream id `42` on a different Registry address is a
+different, unrelated record.
+
 ## Events emitted
 
 The Registry emits a typed event each time it changes its index, defined in its
