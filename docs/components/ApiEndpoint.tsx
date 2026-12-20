@@ -1,3 +1,5 @@
+import { useEffect, useRef, useState } from "react";
+
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 // Each method gets its own light/dark colour pair. Text colours are chosen to
@@ -20,18 +22,69 @@ export default function ApiEndpoint({
   path: string;
   description?: string;
 }) {
+  const [copied, setCopied] = useState(false);
+  const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (resetTimer.current) clearTimeout(resetTimer.current);
+    };
+  }, []);
+
+  const handleCopy = async () => {
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(path);
+      } else if (typeof document !== "undefined") {
+        const textarea = document.createElement("textarea");
+        textarea.value = path;
+        textarea.setAttribute("readonly", "");
+        textarea.style.position = "absolute";
+        textarea.style.left = "-9999px";
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand("copy");
+        document.body.removeChild(textarea);
+      }
+      setCopied(true);
+      if (resetTimer.current) clearTimeout(resetTimer.current);
+      resetTimer.current = setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
+  };
+
   return (
     <div className="my-6 rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-900">
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-start gap-3">
         <span
-          className={`inline-flex items-center rounded px-2 py-1 text-xs font-bold tracking-wide ${METHOD_STYLES[method]}`}
+          aria-hidden="true"
+          className={`inline-flex shrink-0 items-center rounded px-2 py-1 text-xs font-bold tracking-wide ${METHOD_STYLES[method]}`}
         >
           {method}
         </span>
-        <code className="font-mono text-sm text-slate-900 dark:text-slate-100">{path}</code>
+        <div className="flex min-w-0 flex-1 items-start gap-2">
+          <code className="min-w-0 break-all font-mono text-sm leading-6 text-slate-900 dark:text-slate-100">
+            <span className="sr-only">{method} </span>
+            {path}
+          </code>
+          <button
+            type="button"
+            onClick={handleCopy}
+            aria-label={`Copy route ${path}`}
+            className="shrink-0 rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+          >
+            {copied ? "Copied" : "Copy"}
+          </button>
+        </div>
       </div>
+      <span role="status" aria-live="polite" className="sr-only">
+        {copied ? `Copied route ${path}` : ""}
+      </span>
       {description ? (
-        <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">{description}</p>
+        <p className="mt-2 whitespace-pre-line text-sm leading-6 text-slate-600 dark:text-slate-400">
+          {description}
+        </p>
       ) : null}
     </div>
   );
