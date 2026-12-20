@@ -74,6 +74,24 @@ the reverse) therefore over- or under-pays by a factor of 10.
   value every time you convert between display units and smallest units.
 </CalloutBox>
 
+### Worked example: a token with 3 decimals
+
+Suppose a token's `decimals()` returns `3` and you stream **12.345** display
+units over 4 ledgers. Do every step on integers:
+
+```text
+display amount   = "12.345"
+base units       = 12 * 10^3 + 345        = 12,345
+accrued at 1 of 4 ledgers = 12,345 * 1 / 4 = 3,086   (floor of 3,086.25)
+final display    = 3,086 div 10^3 = 3, remainder 3,086 mod 10^3 = 86
+                 = "3." + "086"           = "3.086"
+```
+
+Parse the display string into integer base units instead of multiplying a
+float by `1000`, and format the result with integer division and remainder,
+zero-padding the remainder to 3 digits. This avoids floating-point values such
+as `12.345 * 1000 = 12344.999...`.
+
 ## Converting dates to ledgers
 
 Streams are defined in ledger sequence numbers, but people think in dates.
@@ -454,6 +472,22 @@ accrued amount.
     accrued so far in one step.
   </figcaption>
 </figure>
+
+### Worked example: cliff one ledger before the end
+
+Here the cliff falls just before the end, so the stream crosses the cliff and
+the end in consecutive ledgers. Take `total_amount = 1,000,000` base units,
+`start_ledger = 1,000,000`, `cliff_ledger = 1,000,099`, and
+`end_ledger = 1,000,100` (100 ledgers), with nothing withdrawn:
+
+| Checkpoint | `current_ledger` | `streamed_amount` | `withdrawable_amount` |
+|---|---:|---:|---:|
+| Previous (one before cliff) | 1,000,098 | 1,000,000 * 98 / 100 = 980,000 | 0 |
+| Cliff | 1,000,099 | 1,000,000 * 99 / 100 = 990,000 | 990,000 |
+| End | 1,000,100 | 1,000,000 * 100 / 100 = 1,000,000 | 1,000,000 |
+
+At the cliff, 99% unlocks at once. One ledger later the stream ends and the
+last 10,000 units become withdrawable.
 
 ## What happens on cancel
 
