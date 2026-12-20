@@ -204,43 +204,38 @@ Returns the ids of every stream whose last-recorded status is `Active`.
 
 - **Auth:** none (read-only).
 
-### Example: full vs. active listing
+## Empty registry example
 
-Suppose streams `1`, `2`, and `3` are registered, and stream `2` has since been
-updated to `Completed`:
+A freshly initialized Registry with no registered streams returns zero or empty
+values from every read. The outputs below use the same formats as a populated
+Registry:
 
-| Call | Result |
+| Call | Output |
 |---|---|
-| `get_all_streams()` | `[1, 2, 3]` |
-| `get_active_streams()` | `[1, 3]` |
-| `stream_count()` | `3` |
+| `stream_count()` | `0` |
+| `get_all_streams()` | `[]` |
+| `get_streams_page(0, 50)` | `[]` |
+| `get_active_streams()` | `[]` |
+| `get_stats()` | `{ total_streams: 0, active_streams: 0, total_streamed: 0, total_withdrawn: 0 }` |
 
-`get_all_streams` keeps every id ever registered, while `get_active_streams`
-drops records whose last-recorded status is not `Active`.
+`get_stream_record(1)` on an empty Registry returns `StreamNotFound` rather
+than an empty record.
 
-## Choosing record vs. aggregate getters
+## Interpreting IDs across deployments
 
-Consider a dashboard that shows totals plus a table of streams:
+A `stream_id` is only unique within a single Registry deployment. Testnet,
+mainnet, and any redeployment each keep their own index, so the same id can
+refer to different streams. Always namespace an id by the Registry contract
+address it was read from (see `DEPLOYMENTS.md` for current addresses):
 
-| Dashboard field | Getter |
-|---|---|
-| Total streams, active count, total streamed, total withdrawn | `get_stats` (aggregate, one read) |
-| Number of registered ids | `stream_count` (aggregate) |
-| Per-stream sender, recipient, amount, withdrawn, status | `get_stream_record` (one read per id) |
+```text
+<registry_contract_address>:<stream_id>
+CBQHNAXSI55GX2GN6D67GK7BHVPSLJUGZQEU7WJ5LKR5PNUCGLIMAO4K:42
+```
 
-Use aggregate getters for headline numbers; only read individual records for
-rows you actually display, paging ids with `get_streams_page`.
-
-## Pinning deployment details
-
-When caching or sharing a Registry observation, record:
-
-- **Contract identifier** – the Registry contract ID (`C...`) that was read.
-- **Network** – the network passphrase or name (for example, testnet or mainnet).
-- **Observed ledger** – the ledger sequence at which the read was made.
-
-Without all three, another consumer cannot tell which deployment or point in
-time the cached data reflects.
+Here `42` is the id passed to `get_stream_record(42)` on the Registry at
+`CBQHNAXS...AO4K`. Stream id `42` on a different Registry address is a
+different, unrelated record.
 
 ## Events emitted
 
