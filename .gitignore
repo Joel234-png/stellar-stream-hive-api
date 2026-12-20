@@ -20,6 +20,14 @@ __snapshots__/
 /docs/coverage/
 .nyc_output/
 
+## Test artifacts
+/docs/test-results/
+/docs/playwright-report/
+/docs/blob-report/
+/docs/__snapshots__/
+**/__snapshots__/
+**/*.snap
+
 ## Env
 .env
 *.env
