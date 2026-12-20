@@ -197,6 +197,22 @@ are already streaming can always be withdrawn or cancelled. This is covered by
   were fully compromised.
 </CalloutBox>
 
+## Sharing identifiers in troubleshooting reports
+
+When you report a problem, include public identifiers so others can find the
+same data on chain. These are safe to share:
+
+| Identifier | Example |
+|---|---|
+| Network | `testnet` or `mainnet` |
+| Stream ID | `42` |
+| Contract ID | `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` |
+| Transaction hash | `3389e9f0f1a65f19736cacf544c2e825313e8447f569233bb8db39aa607c8889` |
+
+Never include secret material: secret keys (they start with `S`), seed
+phrases, API keys, auth tokens, or `.env` files. If a log contains any of
+these, remove them before you share it.
+
 ## State archival
 
 Soroban charges for ledger storage through a time-to-live (TTL), measured in

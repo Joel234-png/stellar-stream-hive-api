@@ -93,107 +93,40 @@ error rather than silently wrapping or panicking, consistent with every other
 amount computation in this API (see
 [Streaming Math: overflow](/docs/concepts/streaming-math#why-multiply-before-divide)).
 
-### Units, and totals spanning multiple assets
+## Where each field is computed
 
-Every amount field (`total_streamed`, `total_withdrawn`,
-`total_value_locked`) is a decimal string of the token's smallest unit --
-stroops for the XLM SAC, or whatever base unit a custom asset's contract
-uses -- for the same reason individual stream amounts are: these are `i128`
-values, and JSON numbers are IEEE-754 doubles that only represent integers
-exactly up to 2^53, so encoding as a string avoids silently corrupting large
-values. See [Stream view shape](/docs/api/streams#stream-view-shape) for the
-same `serde_amount` convention on individual streams.
+Every number in this response is computed on read, from the indexer's
+in-memory state -- there is no database behind `/stats` and no stored snapshot
+of yesterday's totals. The handler `get_stats` in `api/src/routes/stats.rs`
+takes the full set of indexed streams from `AppState::all_streams`
+(`api/src/state.rs`), uses `AppState::latest_ledger` (the most recent ledger
+the indexer observed) as "now", and folds every stream into the totals below.
+The per-stream inputs it folds are built by `Stream::to_view` and
+`Stream::effective_status` in `api/src/models/mod.rs`, which in turn call the
+accrual functions in `api/src/streaming_math.rs`. Because everything is
+computed at request time, totals move as `create`/`withdraw`/`cancel` events
+are indexed, and `total_streamed` also moves as `latest_ledger` advances and
+live accrual grows. Two calls a few seconds apart can legitimately differ.
 
-Unlike the per-stream endpoints, `/stats` has no `token` field at all: each
-of the three amount totals is a single number summed across *every* stream
-the indexer has observed, regardless of which token contract funded it. If
-the index holds a stream of 1000 XLM-SAC stroops and a stream of 1000 units
-of a different custom asset, `total_streamed` adds them into one `"2000"` --
-a number that does not correspond to a real balance of either asset, since
-the two tokens are not fungible with each other. This is a genuine limitation
-of the current endpoint, not a display nuance: there is no per-asset
-breakdown anywhere in the response, and nothing in the aggregation groups by
-`token` before summing (see `api/src/routes/stats.rs`'s single loop, which
-adds every stream's amounts into the same three running totals). A consumer
-of this endpoint that cares about asset-correct figures needs to compute its
-own per-token totals from `GET /streams`, which does include each stream's
-`token`, rather than relying on these pre-aggregated fields in a deployment
-indexing more than one asset.
-
-### Zero-data response
-
-On a freshly started indexer, before it has observed any `create` events,
-`all_streams()` returns an empty collection and the loop in `get_stats` never
-runs, so every field keeps its `Default` value:
-
-```json
-{
-  "total_streams": 0,
-  "active_streams": 0,
-  "total_streamed": "0",
-  "total_withdrawn": "0",
-  "total_value_locked": "0"
-}
-```
-
-| Field | JSON type | Empty-index value |
+| Field | What it counts or sums | Source of truth |
 |---|---|---|
-| `total_streams` | number | `0` |
-| `active_streams` | number | `0` |
-| `total_streamed` | string | `"0"` |
-| `total_withdrawn` | string | `"0"` |
-| `total_value_locked` | string | `"0"` |
+| `total_streams` | Every stream the indexer has observed, in any status. | `streams.len()` over the map returned by `AppState::all_streams` (`api/src/state.rs`), populated as `create` events decoded in `api/src/indexer/events.rs` are stored. |
+| `active_streams` | Streams whose read-time status is `Active` (not `Pending`, see the note above). | `Stream::effective_status` in `api/src/models/mod.rs`, reached through `Stream::to_view` with `latest_ledger` as the current ledger. |
+| `total_streamed` | The `streamed_amount` of every stream, summed. | Live accrual from `streamed_amount` in `api/src/streaming_math.rs`, computed by `Stream::to_view`; for cancelled streams the value frozen in `Stream.cancelled_streamed`, set by `AppState::record_cancellation` from the `cancel` event. |
+| `total_withdrawn` | The `withdrawn` amount of every stream, summed. | `Stream.withdrawn` (`api/src/models/mod.rs`), advanced by `AppState::record_withdrawal` in `api/src/state.rs` as `withdraw` events are indexed. |
+| `total_value_locked` | Funds still held for each stream: `total_amount - withdrawn` for streams that are not cancelled, and the unclaimed recipient share (`withdrawable_amount`) for cancelled ones. | Computed inline in `get_stats` (`api/src/routes/stats.rs`); the cancelled-stream share comes from `withdrawable_amount` in `api/src/streaming_math.rs`. |
 
-The three amount fields stay strings (`"0"`, not the bare number `0`) even
-when empty, since they go through the same `serde_amount` string encoding as
-every other call -- a client that special-cases parsing based on whether a
-value looks like `0` rather than always parsing the string will break on this
-response.
-
-### How `active_streams` changes across ledgers
-
-`active_streams` is recomputed from scratch on every request, using each
-stream's [effective status](/docs/api/streams#effective-status) at the
-indexer's current `latest_ledger` -- not the status last written by an
-indexed event. A two-stream fixture makes the ledger-by-ledger behavior
-concrete:
-
-| Stream | `start_ledger` | `end_ledger` |
-|---|---|---|
-| A | 100 | 200 |
-| B | 150 | 300 |
-
-| `latest_ledger` | A's effective status | B's effective status | `active_streams` |
-|---|---|---|---|
-| 50 (pre-start) | `pending` | `pending` | `0` |
-| 175 (both active) | `active` | `active` | `2` |
-| 250 (A ended, B still open) | `completed` | `active` | `1` |
-
-At ledger 50 neither stream has reached its `start_ledger` yet, so both are
-`pending` and excluded. At ledger 175 both have started and neither has
-reached its `end_ledger`, so both count. At ledger 250, A's `end_ledger`
-(200) has passed -- it is now `completed`, not `active`, and stops
-contributing -- while B (`end_ledger` 300) is still open and keeps counting.
-`total_streams` stays `2` throughout all three checkpoints regardless of
-status, since it counts every stream the indexer has ever observed.
-
-### `total_streams` counts streams, not wallets
-
-`total_streams` increments once per stream record, with no deduplication by
-`sender` or `recipient` anywhere in `get_stats`'s aggregation loop. A single
-sender address that creates two streams -- to the same recipient or to two
-different ones, it makes no difference -- increases `total_streams` by `2`,
-not by `1`. There is no distinct-address counting anywhere in this endpoint:
-no set of unique senders, recipients, or participants is ever built or
-exposed.
-
-A dashboard can accurately label `total_streams` as "total streams created"
-(or "total payment streams"). It would be mislabeling the same field to call
-it "total users," "active wallets," or "unique senders" -- those are
-different, currently unavailable metrics. A consumer that genuinely needs a
-unique-wallet count has to fetch `GET /streams` and deduplicate `sender`
-and/or `recipient` addresses itself; `/stats` does not offer that aggregation
-today.
+The accrual formula behind `streamed_amount` (linear, multiply-before-divide)
+is the same one described in
+[Streaming Math: deriving the formula](/docs/concepts/streaming-math#deriving-the-formula),
+and the event decode that feeds the stored fields is covered in
+[Indexer Architecture: decoding and in-memory state](/docs/api/indexer-architecture#decoding-and-in-memory-state).
+Every amount in the response is an exact decimal string (`"184500000000000"`,
+never a float) because the `serde_amount` module in `api/src/models/mod.rs`
+serializes each i128 as a string, matching the API's
+[response conventions](/docs/api/overview#response-conventions). The sums use
+`checked_add`, so an i128 overflow surfaces as the `500 internal_error`
+described above rather than a wrapped total.
 
 ## Comparison to the Registry contract's `get_stats`
 

@@ -67,6 +67,38 @@ your own deployment's host.
   observed ledger, on every request -- they are never stale beyond
   the indexer's poll interval (10 seconds by default).
 
+## Compatibility for API clients
+
+The response shapes documented across these API reference pages are not
+frozen. Two kinds of additions are expected over time and are **not**
+breaking changes:
+
+- **New fields on an existing response object.** A future release may add a
+  field to the [`Stream` view](/docs/api/streams#stream-view-shape), to
+  [`/stats`](/docs/api/stats), or to the [`/ready`](#get-ready) payload shown
+  above, without removing or renaming any field documented today. Parse
+  responses by reading the fields you need and ignoring the rest, rather than
+  rejecting a response because it contains a field your client doesn't
+  recognize yet -- e.g. deserialize into a struct/interface with only the
+  fields you use (as the [`StreamView` type](/docs/api/streams#stream-view-shape)
+  and the error-handling examples above already do), not with a schema that
+  fails on unknown keys.
+- **New values on an existing enum-typed field.** `status` on a stream view
+  (see [Effective status](/docs/api/streams#effective-status), currently
+  `"pending"` | `"active"` | `"completed"` | `"cancelled"`) and `error` on an
+  error body (see the [error format table](#error-format) above, currently
+  `bad_request` | `not_found` | `upstream_unavailable` | `internal_error`) may
+  gain new possible values in a future release. Write the `switch`/`match` on
+  these fields with an explicit `default`/fallback arm -- both TypeScript
+  examples above already do this (`default:` in
+  [Handling errors in a client](#handling-errors-in-a-client) and
+  [Handling errors in clients](#handling-errors-in-clients)) -- so an
+  unrecognized value degrades to generic handling instead of crashing the
+  client.
+
+Removing a field, renaming a field, or changing a field's type or meaning
+would be a breaking change and is not covered by this guidance.
+
 ## Error format
 
 Non-2xx responses return:
@@ -353,6 +385,97 @@ clients must read the body rather than relying on the status code:
 - `latest_ledger` is the most recently observed ledger sequence number.
 - `indexed_streams` is the number of streams currently held in memory.
 
+### Startup state (before the first ledger)
+
+Immediately after the process starts, before the indexer's poll loop has
+completed its first tick, `/ready` looks like this (with `STREAM_CONTRACT_ID`
+set to a real contract address):
+
+```json
+{
+  "synced": false,
+  "latest_ledger": 0,
+  "contract_configured": true,
+  "indexed_streams": 0
+}
+```
+
+`latest_ledger` starts at `0` and `synced` starts `false` as soon as the
+process boots, before any RPC call has been made (see
+`AppState::new` in `api/src/state.rs`). A client polling `/ready` while
+waiting for the service to become usable can rely on:
+
+- **`synced`** -- the single field that answers "has the indexer observed any
+  ledger yet." Poll until this is `true`.
+- **`latest_ledger`** -- `0` in this state is not a real ledger number (no
+  ledger is ever `0` on a live network); seeing it climb above `0` is the same
+  signal as `synced` flipping, with the added ledger number for logging.
+- **`contract_configured`** -- unlike the two fields above, this does **not**
+  change as the indexer catches up. If it is `false`, waiting longer will
+  never make it `true` -- see
+  [Missing configuration vs. an empty index](#missing-configuration-vs-an-empty-index)
+  below.
+
+`indexed_streams` is `0` in this state regardless of whether the configured
+contract actually has any streams -- it is not yet a useful signal here. Once
+`synced` is `true`, a lingering `indexed_streams: 0` is meaningful; see the
+next section.
+
+### Missing configuration vs. an empty index
+
+A `/ready` response with `indexed_streams: 0` can mean two very different
+things: the indexer was never told which contract to watch, or it was told
+correctly and that contract genuinely has no stream activity (yet). `/ready`'s
+other fields distinguish the two:
+
+| Signal | Missing configuration | Empty index (correctly configured) |
+|---|---|---|
+| `contract_configured` | `false`, and stays `false` -- it only checks whether `STREAM_CONTRACT_ID` parses as a real `C...` address (see `Config::has_real_contract_id` in `api/src/config.rs`); it never becomes `true` on its own. | `true` |
+| `synced` | Eventually `true`. The indexer still polls Soroban RPC for the chain tip and advances `latest_ledger` every tick even with no contract configured -- see `indexer::run` in `api/src/indexer/mod.rs`, which only skips the `getEvents` call itself when `contract_configured` is `false`. | Eventually `true` |
+| `latest_ledger` | Advances normally, same as a correctly configured deployment. | Advances normally |
+| `indexed_streams` | `0` forever -- event decoding never runs, so this can never increase no matter how long the process runs. | `0` until the contract's first `create` event is observed; increases after that. |
+| `GET /streams`, `/senders/:a`, `/recipients/:a` | `200` with an empty array, forever. | `200` with an empty array, until the first stream is created. |
+
+The only field that tells these two states apart is `contract_configured`.
+`synced` and `latest_ledger` look identical in both cases, because the
+indexer's ledger-tracking is independent of whether a contract id is set. If
+`indexed_streams` stays at `0` for longer than you'd expect, check
+`contract_configured` before concluding the contract has no activity.
+
+### Snapshot scope: contract and observed ledger
+
+`/ready`, `/stats`, and the stream-listing endpoints all report on the same
+two coordinates: the **one** contract configured via `STREAM_CONTRACT_ID` for
+this process, and the **latest ledger this process has observed**
+(`latest_ledger` in `/ready`). Events from any other Stream contract
+deployment are never read or counted -- `get_events_request` in
+`api/src/indexer/rpc.rs` filters Soroban RPC's `getEvents` call itself to
+that one `contractIds` value.
+
+Two independent deployments of this API can legitimately report different
+`/stats` or `/streams` -- this is expected, not a bug:
+
+- They may be configured with **different `STREAM_CONTRACT_ID` values**
+  (different contract deployments, e.g. different networks or environments),
+  so they are indexing entirely different on-chain activity.
+- Even pointed at the same contract, each process's `latest_ledger` reflects
+  its **own** poll loop, which calls Soroban RPC independently on its own
+  `POLL_INTERVAL_SECS` interval (default 10 seconds, see
+  [Environment variables](#environment-variables)) and keeps its own
+  in-memory cursor. One deployment can simply be a few ledgers ahead of
+  another at the moment you query them.
+- Each deployment's index also only goes back as far as its own
+  `INDEXER_BACKFILL_LEDGERS` window from when **it** booted (or further, if
+  it has been running longer and never restarted) -- see
+  [Expect the index to be rebuilt after a restart](#running-the-api-in-production).
+  A deployment that restarted recently can be missing older events that a
+  longer-running deployment still has.
+
+Treat every response as scoped to "this process's view of this one contract,
+as of the ledger it has reached" -- not as a canonical, globally-agreed-upon
+answer. Compare `latest_ledger` across deployments before comparing their data
+if you need to know whether they are even looking at the same point in time.
+
 ## Response headers
 
 | Header | When | Meaning |
@@ -395,6 +518,37 @@ request could do here that a same-origin one couldn't.
 | `CORS_ALLOWED_ORIGINS` | _(unset -- any origin)_ | Comma-separated list of allowed origins; unset or `*` means any origin. |
 | `RUST_LOG` | `info` | Log filter for the service (e.g. `debug`, `info`, `warn`). |
 
+### `STREAM_CONTRACT_ID` format
+
+`STREAM_CONTRACT_ID` must be a Soroban **contract** strkey: it starts with
+`C`, is 56 characters long, and encodes a contract address -- not an
+**account** address (`G...`, also 56 characters, but a different strkey
+version byte) and not a network name like `testnet` or `mainnet` (this
+variable identifies *which contract* to index, not *which network* to talk
+to -- that's `SOROBAN_RPC_URL`'s job).
+
+```bash
+export STREAM_CONTRACT_ID="CCYM2PIMNHOJKWRV677QQNFUMNU2JKEHXTQKK6D3D7JF2UTEB5JNINYY"
+cargo run
+```
+
+<CalloutBox variant="warning" title="There is no hard validation at startup">
+  `Config::from_env` (`api/src/config.rs`) reads `STREAM_CONTRACT_ID` as a
+  plain string with no format check at all -- a `G...` account address, a
+  network name, or any other garbage is accepted just as readily as a real
+  `C...` contract id, and the process starts normally either way. The format
+  is only checked later, by `Config::has_real_contract_id`, which parses the
+  value with `stellar_strkey::Contract::from_string` and returns `false` if
+  it isn't a well-formed contract strkey. A malformed value is therefore
+  treated exactly like an *unset* one: the server logs a single startup
+  warning ("`STREAM_CONTRACT_ID` is not set to a real deployed contract
+  address yet..."), `/ready`'s `contract_configured` is `false`, and
+  `/streams` stays empty -- there is no startup failure or error response
+  that tells you the value was malformed rather than simply absent. Check
+  `contract_configured` in [`/ready`](#get-ready) after setting this
+  variable to confirm it was accepted as a real contract address.
+</CalloutBox>
+
 ## Operations
 
 ### Logging
@@ -424,6 +578,142 @@ The server listens for `Ctrl-C` (SIGINT) and, on Unix, SIGTERM. When either
 signal arrives it stops accepting new connections and shuts the HTTP server
 down gracefully rather than terminating abruptly. This is what lets a process
 manager or container runtime stop the service with a normal signal.
+
+### Running two isolated instances locally
+
+Each instance is configured entirely from environment variables (see
+[Environment variables](#environment-variables)), so running two side by side
+is just two processes with different env files and a different `BIND_ADDR`
+port each:
+
+```bash
+# .env.testnet
+SOROBAN_RPC_URL=https://soroban-testnet.stellar.org
+STREAM_CONTRACT_ID=CA...TESTNET_CONTRACT
+BIND_ADDR=0.0.0.0:8080
+```
+
+```bash
+# .env.mainnet
+SOROBAN_RPC_URL=https://soroban-rpc.mainnet.example
+STREAM_CONTRACT_ID=CB...MAINNET_CONTRACT
+BIND_ADDR=0.0.0.0:8081
+```
+
+```bash
+cd api
+set -a; source ../.env.testnet; set +a; cargo run &
+set -a; source ../.env.mainnet; set +a; cargo run &
+```
+
+**There is no endpoint that echoes back the configured `STREAM_CONTRACT_ID` or
+`SOROBAN_RPC_URL`.** `/ready`'s `contract_configured` field only reports
+*whether* a real contract id is set, not *which* one (see
+[`GET /ready`](#get-ready)) -- so two instances with different real contract
+ids look identical on that field. To confirm which deployment a given port is
+actually serving:
+
+- The port itself is the one piece of config you chose per instance, and the
+  only identifying value either process exposes over HTTP -- track instances
+  by port, not by querying for their configuration.
+- Query `/streams` or `/stats` on each port and compare the returned
+  `sender`/`recipient`/`token` addresses against activity you know belongs to
+  that contract -- since each instance only ever indexes the one contract it
+  was started with, the indexed data itself is the only on-the-wire
+  confirmation available in v1.
+- Check each process's own startup logs: the `starting stellar-stream-hive-api`
+  line logs the bound address, and if that instance's `STREAM_CONTRACT_ID` was
+  left unset or invalid, only that instance logs the
+  `STREAM_CONTRACT_ID is not set to a real deployed contract address yet`
+  warning.
+
+### Diagnosing an indexer that has fallen behind
+
+`/ready`'s `latest_ledger` is set every tick from Soroban RPC's own
+`getLatestLedger` call (`api/src/indexer/rpc.rs`, `RpcClient::latest_ledger`),
+*before* that tick does any event catch-up work (`api/src/indexer/mod.rs`,
+`run`). That means `latest_ledger` tracks RPC's chain tip in near real time as
+long as the RPC call itself keeps succeeding -- it is not, by itself, proof
+that event processing (the part that actually populates `/streams`) is caught
+up.
+
+1. **Compare `latest_ledger` against the RPC's own tip directly.** Call the
+   same RPC endpoint configured in `SOROBAN_RPC_URL` with `getLatestLedger`
+   yourself and compare its `sequence` to `/ready`'s `latest_ledger`. Because
+   this value only reflects the ledger call and not event ingestion, a
+   persistent gap here points at RPC reachability, not at event-processing
+   lag specifically.
+2. **Watch the logs for RPC failures.** A tick whose `getLatestLedger` call
+   fails logs `indexer: failed to fetch latest ledger from Soroban RPC` with
+   the underlying error and leaves `latest_ledger` unchanged. A tick whose
+   `getEvents` call fails logs `indexer: failed to fetch events from Soroban
+   RPC` instead -- `latest_ledger` can still be advancing in that case even
+   though event ingestion is stalled.
+3. **Identify the last observed advancement.** v1 exposes no separate
+   "last successful tick" timestamp -- the only record of progress is
+   `latest_ledger` itself. Poll `/ready` on an interval and note the
+   wall-clock time at which `latest_ledger` last changed; treat that as the
+   last confirmed advancement when investigating a stall.
+4. **Check for the retention-window fallback.** If `INDEXER_BACKFILL_LEDGERS`
+   on a fresh start reaches further back than Soroban RPC's retention,
+   `get_events` returns a range error and the indexer logs `indexer: backfill
+   start is outside the RPC retention window, starting from the tip` and jumps
+   straight to the tip (see the `Err` branch in `indexer::run`) -- any history
+   between the old start point and the tip is silently skipped, not slowly
+   caught up on. This log line is the only signal that happened; `/ready`
+   looks the same either way.
+5. **There is no exposed metric for event-processing lag.** v1 has no
+   `/metrics` endpoint or counters in `api/` -- the per-event log lines
+   (`indexer: new stream created`, `indexer: withdrawal recorded`,
+   `indexer: stream cancelled`, each with a `stream_id`) are the only
+   per-event diagnostics, and the two RPC-failure log lines above are the only
+   signals for a stalled call. Useful diagnostics to record today: the
+   wall-clock time `latest_ledger` last changed, the most recent instance of
+   either RPC-failure log line with its error text, and whether the
+   retention-window fallback log line has appeared since the last restart.
+
+### After changing the indexed contract
+
+`STREAM_CONTRACT_ID` is read once, at process startup (`Config::from_env()`
+in `main.rs`) -- there is no hot-reload. Pointing the API at a different or
+redeployed contract always means stopping the process, changing the
+environment, and starting it again; there is no in-process "switch contract"
+operation.
+
+What actually happens on that restart (`AppState::new` in `api/src/state.rs`,
+`indexer::run` in `api/src/indexer/mod.rs`):
+
+- **All previously indexed state is discarded, not migrated.** `AppState` is
+  rebuilt from scratch on every start -- `streams` begins as an empty map and
+  `latest_ledger` begins at `0`. The old contract's streams can never mix with
+  the new one's, because nothing from the old contract survives the restart.
+- **The new contract only gets a limited backfill window, not full history.**
+  The first poll after restart starts `INDEXER_BACKFILL_LEDGERS` ledgers
+  behind the new chain tip (default 17,280, about a day). Events older than
+  that window are not recovered; the only way to reach further back is to
+  raise `INDEXER_BACKFILL_LEDGERS` before that restart, within Soroban RPC's
+  retention limit (see [Running the API in production](#running-the-api-in-production)).
+
+Operator checklist after changing `STREAM_CONTRACT_ID`:
+
+- [ ] Confirm the environment variable was updated for the *new* process
+      itself, not just exported in a shell -- it is read once at boot, so a
+      reload or `SIGHUP` will not pick up a change.
+- [ ] After restart, check [`/ready`](#get-ready): `contract_configured`
+      should now be `true` for the new id, `indexed_streams` starts at `0`,
+      and `latest_ledger` starts at `0` until the first successful
+      `getLatestLedger` call.
+- [ ] Give the backfill window time to run, then confirm `indexed_streams`
+      and a few known stream ids from the new contract actually appear via
+      `/streams` or `/streams/:id`.
+- [ ] **Invalidate any client-side cache of previous responses.** The API
+      itself has no cache to clear -- every response is computed live against
+      current in-memory state (see
+      [Response conventions](#response-conventions)) -- but a frontend or
+      downstream service that cached stream ids or addresses from the old
+      contract will keep showing them as real until it refetches; those ids
+      now 404 (removed, not stale) with no warning from the API, since there
+      is no "configuration changed" event in its event stream.
 
 ## Running the API in production
 

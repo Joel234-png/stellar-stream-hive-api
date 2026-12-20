@@ -50,7 +50,8 @@ To create or interact with a stream you'll need:
   [Integration Guide](/docs/integration).
 - **Node.js 20+**, only if you're running the
   [web app](https://github.com/Stellar-Hive/stellar-stream-hive-frontend) or
-  this docs site locally.
+  this docs site locally. See [Running the docs site locally](#running-the-docs-site-locally)
+  for setup steps and expected output.
 - **Rust + the `wasm32v1-none` target**, only if you're building the
   [contracts](https://github.com/Stellar-Hive/stellar-stream-hive-contract)
   from source. The contract repo pins `wasm32v1-none` (via its
@@ -62,6 +63,82 @@ To create or interact with a stream you'll need:
 You do **not** need any of the above just to query existing streams -- the
 [indexer API](/docs/api/overview) is a plain public REST endpoint.
 
+## Read-only first run (no funded wallet needed)
+
+You can confirm the API is reachable and inspect live stream data before
+creating any accounts or installing any tools. All three steps below are plain
+`curl` calls against public endpoints.
+
+**1. Choose an API origin.**
+
+For a local instance started with `cargo run` the origin is
+`http://localhost:8080`. For any other deployment substitute that host. Every
+example in this section uses `http://localhost:8080`; replace it with your
+actual origin throughout.
+
+**2. Confirm the API is up and the indexer has synced.**
+
+```bash
+curl http://localhost:8080/ready
+```
+
+The response body tells you whether the indexer is ready -- `/ready` always
+returns HTTP `200`, so read the fields rather than relying on the status code:
+
+```json
+{
+  "synced": true,
+  "latest_ledger": 123456,
+  "contract_configured": true,
+  "indexed_streams": 42
+}
+```
+
+- `synced: true` means the indexer has observed at least one ledger from
+  Soroban RPC and finished its initial backfill pass.
+- `contract_configured: true` means `STREAM_CONTRACT_ID` is set to a real
+  `C...` address. If this is `false`, `/streams` will always be empty.
+- `indexed_streams` is a sanity check: a non-zero count confirms event
+  decoding is working.
+
+If `synced` is `false` or `contract_configured` is `false`, stop here -- the
+API cannot serve stream data yet. See
+[Troubleshooting: wrong API origin](#troubleshooting-wrong-api-origin) if you
+are not sure whether you are pointing at the right host.
+
+**3. Fetch a stream or recognize a valid empty response.**
+
+Once `synced` and `contract_configured` are both `true`, query a specific
+stream by its numeric ID:
+
+```bash
+curl http://localhost:8080/streams/1
+```
+
+A found stream returns a JSON object with an `id` field and computed accrual
+fields (`streamed_amount`, `withdrawable_amount`, `progress_percent`). An ID
+that does not exist in the index returns:
+
+```json
+{
+  "error": "not_found",
+  "message": "stream '1' not found"
+}
+```
+
+A `not_found` response is a valid, expected result when the stream was created
+before the indexer's backfill window, or when no streams exist yet -- it is
+not an error in the API itself. To list every stream the indexer currently
+holds, use:
+
+```bash
+curl http://localhost:8080/streams
+```
+
+An empty deployment returns `[]`. That is a correct response from a working
+API -- it means the indexer has not yet observed any `create` events within
+its backfill window.
+
 ## Quickstart: create your first testnet stream
 
 <CalloutBox variant="info">
@@ -71,22 +148,41 @@ You do **not** need any of the above just to query existing streams -- the
   deployment addresses from [`DEPLOYMENTS.md`](https://github.com/Stellar-Hive/stellar-stream-hive-contract/blob/main/DEPLOYMENTS.md).
 </CalloutBox>
 
+<CalloutBox variant="info" title="Read-only vs. signed steps">
+  Steps marked **🔍 read-only** make no on-chain state change and need no
+  funded wallet. Steps marked **✍️ signed** submit a transaction and require
+  the named test identity (`sender` or `recipient`) to have been created and
+  funded first (Step 1). The `--source` flag on a `stellar contract invoke`
+  call is what triggers signing -- any step without `--source` is read-only.
+</CalloutBox>
+
 <Steps>
   <div>
 
-**Create and fund two testnet identities** -- one to act as sender, one as
-recipient:
+✍️ **signed** -- **Create and fund two testnet identities** -- one to act as
+sender, one as recipient:
 
 ```bash
 stellar keys generate sender --network testnet --fund
 stellar keys generate recipient --network testnet --fund
 ```
 
+**Expected output** for each command (the address changes each run):
+
+```
+Generating new key with public address: GABC...XYZ
+Generating new key with public address: GDEF...UVW
+```
+
+Each line ending without an error means the keypair was written to your local
+key store and the account was funded via Friendbot.
+
   </div>
   <div>
 
-**Create a stream** paying `recipient` 100 XLM (1,000,000,000 stroops) over
-roughly one hour (~720 ledgers at 5s/ledger), starting now with no cliff:
+✍️ **signed** -- **Create a stream** paying `recipient` 100 XLM
+(1,000,000,000 stroops) over roughly one hour (~720 ledgers at 5s/ledger),
+starting now with no cliff:
 
 ```bash
 CURRENT_LEDGER=$(stellar ledger latest --network testnet | jq -r .sequence)
@@ -106,13 +202,21 @@ stellar contract invoke \
   --cancellable true
 ```
 
-Stream IDs start at `1`, so the first stream created on a fresh deployment
-returns `1`.
+**Expected output** -- the CLI prints the new stream ID as a JSON integer:
+
+```
+1
+```
+
+Stream IDs start at `1`, so the first stream on a fresh deployment returns `1`.
+If you see `Error(Contract, #N)` instead, look up `N` in the
+[error code tables](#troubleshooting-error-codes) below.
 
   </div>
   <div>
 
-**Watch it accrue** -- either poll the contract directly:
+🔍 **read-only** -- **Watch it accrue** -- either poll the contract directly
+(no `--source`, no signing):
 
 ```bash
 stellar contract invoke \
@@ -121,20 +225,33 @@ stellar contract invoke \
   -- withdrawable_amount --stream_id 1
 ```
 
-or query the indexer API once it is ready and has picked up the `create`
+**Expected output** -- the withdrawable amount in stroops, increasing each
+time you re-run:
+
+```
+"138888"
+```
+
+Or query the indexer API once it is ready and has picked up the `create`
 event (polls every 10 seconds -- first check [`GET /ready`](/docs/api/overview#get-ready)
 reports `synced: true` and `contract_configured: true`, then query the
 stream; see [API Reference](/docs/api/overview)):
 
 ```bash
 curl https://<your-api-host>/ready
-curl https://<your-api-host>/streams/0
+curl https://<your-api-host>/streams/1
+```
+
+**Expected output** for `/ready` before and after the indexer catches up:
+
+```json
+{ "synced": true, "contract_configured": true, "latest_ledger": 12345678 }
 ```
 
   </div>
   <div>
 
-**Withdraw** whatever has accrued, as the recipient:
+✍️ **signed** -- **Withdraw** whatever has accrued, as the recipient:
 
 ```bash
 stellar contract invoke \
@@ -143,8 +260,18 @@ stellar contract invoke \
   --network testnet \
   -- withdraw_max \
   --recipient "$(stellar keys address recipient)" \
-  --stream_id 0
+  --stream_id 1
 ```
+
+**Expected output** -- the amount withdrawn in stroops (varies by how much
+time has passed):
+
+```
+"277777"
+```
+
+An empty result (`""`) means nothing was withdrawable at that ledger yet --
+re-run after a few seconds and the amount will appear.
 
   </div>
 </Steps>
@@ -196,6 +323,54 @@ withdrawn yet:
 At the cliff, the recipient can withdraw the full 50 XLM accrued since the
 start, not just the portion that accrues after the cliff.
 
+## Running the docs site locally
+
+If you are working on the docs site itself (or want to preview these pages
+locally before deploying), install the Node.js dependencies once, then start
+the dev server:
+
+```bash
+cd docs
+npm install
+npm run dev
+```
+
+**Expected output** -- Next.js prints a local URL when the server is ready:
+
+```
+  ▲ Next.js 14.x.x
+  - Local:        http://localhost:3000
+  - Environments: .env
+```
+
+Open `http://localhost:3000` in your browser. The docs site is ready when that
+page loads without a 404 or connection-refused error.
+
+### Environment variables and when to restart
+
+The docs site reads environment variables **at startup**. Changes to your
+`.env` file (copied from `.env.example`) are **not** picked up while the
+server is running -- you must stop the dev server (`Ctrl+C`) and re-run
+`npm run dev` after editing any of these:
+
+| Variable | What changes when you edit it | Restart required? |
+| --- | --- | --- |
+| `NEXT_PUBLIC_SITE_URL` | The absolute URL embedded in JSON-LD structured data (`TechArticleJsonLd`). | **Yes** -- `NEXT_PUBLIC_*` variables are inlined at build/startup time. |
+
+After restarting, verify the new value is active by opening
+`http://localhost:3000` and checking that the page loads correctly. For
+`NEXT_PUBLIC_SITE_URL`, you can confirm the value by inspecting the page
+source and searching for the JSON-LD `<script type="application/ld+json">`
+block -- the `url` field should reflect your new setting.
+
+<CalloutBox variant="info" title="NEXT_PUBLIC_ variables are client-visible">
+  Any variable prefixed `NEXT_PUBLIC_` is bundled into the client-side
+  JavaScript and therefore visible to anyone who opens the page. Never put
+  secrets (API keys, tokens) under a `NEXT_PUBLIC_` name. The only variable
+  currently in this category is `NEXT_PUBLIC_SITE_URL`, which is a plain URL
+  with no secret content.
+</CalloutBox>
+
 ## Network guide
 
 | Network | Horizon | Soroban RPC | Notes |
@@ -236,6 +411,140 @@ environment variable, default: testnet) -- see [`api/README.md`](https://github.
   for the network you're connecting to.
 </CalloutBox>
 
+### Verifying contract IDs belong to one deployment
+
+Before calling any contract, confirm that the three IDs you have -- Stream,
+Vault, and Registry -- all come from the same deployment record and are live
+on the network you intend to use. These checks are all read-only: none of them
+require a funded wallet or submit a transaction.
+
+**1. Read the published addresses.**
+
+Open [`DEPLOYMENTS.md`](https://github.com/Stellar-Hive/stellar-stream-hive-contract/blob/main/DEPLOYMENTS.md)
+in the contract repository. Each deployment record lists the network, the
+deployment date, and the `C...` contract addresses for Stream, Vault, and
+Registry together. Copy all three addresses from a single record -- mixing
+addresses across records (for example, a Stream address from one deployment
+and a Vault address from another) will cause authorization failures at
+runtime.
+
+**2. Confirm the addresses are on the right network.**
+
+Every `C...` Soroban contract address encodes a 32-byte hash, not a network
+tag, so the same string is syntactically valid on both testnet and mainnet.
+Verify you are querying the right network by checking the `--network` flag
+(or `SOROBAN_RPC_URL`) matches the network column in `DEPLOYMENTS.md`.
+
+**3. Confirm each contract exists on-chain.**
+
+Run a read-only `stellar contract invoke` for a known view function on each
+contract. These calls do not submit a transaction (no `--source`) and return
+immediately if the contract exists:
+
+```bash
+# Stream: get_stream returns NotInitialized or not_found rather than a
+# network-level error if the contract address is wrong
+stellar contract invoke \
+  --id <STREAM_CONTRACT_ID> \
+  --network testnet \
+  -- get_stream --stream_id 1
+
+# Vault: get_admin is a lightweight existence check
+stellar contract invoke \
+  --id <VAULT_CONTRACT_ID> \
+  --network testnet \
+  -- get_admin
+
+# Registry: get_stream_count confirms the registry is reachable
+stellar contract invoke \
+  --id <REGISTRY_CONTRACT_ID> \
+  --network testnet \
+  -- get_stream_count
+```
+
+A network-level error (`HostError` with `MissingValue` or an RPC `404`)
+means the address does not exist on the chosen network -- re-check the
+`DEPLOYMENTS.md` entry for that network. A contract error code (e.g.
+`NotInitialized`, code 2) means the contract exists but has not been
+initialized; that is expected only on a fresh deployment before `initialize`
+has been called.
+
+**4. Confirm the Stream contract references the expected Vault.**
+
+The Stream contract's `get_vault` function returns the Vault address it was
+initialized with. Its return value must match the Vault address in the same
+`DEPLOYMENTS.md` record:
+
+```bash
+stellar contract invoke \
+  --id <STREAM_CONTRACT_ID> \
+  --network testnet \
+  -- get_vault
+```
+
+If the returned address does not match your Vault address, the two contracts
+are not from the same deployment. Do not proceed -- fund transfers from the
+Stream contract will target the wrong Vault.
+
+## Troubleshooting: wrong API origin
+
+A frontend that points at the wrong API origin fails silently: requests
+succeed at the network level but the data returned belongs to a different
+deployment, or the server responds with errors that look like application bugs.
+
+**1. Identify the browser request endpoint.**
+
+Open your browser's developer tools (F12), go to the **Network** tab, and
+trigger any action that calls the API (loading the stream list, refreshing
+accrual). Find the request in the Network panel and read the full URL in the
+**Request URL** field. That URL is the origin your frontend is actually using
+-- it may differ from what the documentation or `.env` file says.
+
+**2. Validate the URL directly.**
+
+Copy the base origin from that URL (scheme + host + port, no path) and call
+`/ready` directly in a terminal or browser tab:
+
+```bash
+curl <origin>/ready
+```
+
+Expected response from a healthy API pointed at the right network:
+
+```json
+{
+  "synced": true,
+  "latest_ledger": 123456,
+  "contract_configured": true,
+  "indexed_streams": 42
+}
+```
+
+If the request times out or returns a non-JSON body, the origin is wrong --
+either a typo in the host, the wrong port, or the API process is not running
+at that address. If the response returns `contract_configured: false`, the API
+is reachable but `STREAM_CONTRACT_ID` is unset or is still the placeholder
+value -- check the server's environment variables.
+
+**3. Update your local configuration.**
+
+The frontend reads its API origin from an environment variable (typically
+`NEXT_PUBLIC_API_URL` or equivalent -- check the frontend repo's `.env.example`
+for the exact name). To correct it:
+
+1. Open (or create) your local `.env.local` file in the frontend project root.
+2. Set the variable to the correct origin, without a trailing slash:
+   ```
+   NEXT_PUBLIC_API_URL=http://localhost:8080
+   ```
+3. Restart the development server (`npm run dev` or equivalent) so the new
+   value is picked up. Environment variables baked into a Next.js build are
+   read at build time, so a live reload without a restart will not apply the
+   change.
+
+After restarting, repeat step 1 to confirm the Network tab now shows requests
+going to the correct origin.
+
 ## Troubleshooting: error codes
 
 When a contract call fails, the Stellar CLI prints the code as
@@ -249,6 +558,33 @@ below. Each table is copied from that contract's `error.rs` in
 |---|---|---|
 | 1 | `AlreadyInitialized` | `initialize` was called a second time. |
 | 2 | `NotInitialized` | A function ran before `initialize`. |
-| 3 | `Unauthorized` | The cal
+| 3 | `Unauthorized` | The caller is not permitted to perform this action (e.g. a non-recipient attempting to withdraw, or a non-sender attempting to cancel a stream). |
+| 4 | `InvalidAmount` | `total_amount` is zero or negative. |
+| 5 | `InvalidLedger` | `end_ledger` is not strictly greater than `start_ledger`, or `cliff_ledger` is outside `[start_ledger, end_ledger]`. |
+| 6 | `StreamNotFound` | No stream exists with the given `stream_id`. |
+| 7 | `StreamNotActive` | The stream has been cancelled and no longer accepts withdrawals. |
+| 8 | `NothingToWithdraw` | `withdrawable_amount` is zero at the current ledger (before the cliff, or nothing has accrued since the last withdrawal). |
+| 9 | `NotCancellable` | `cancel_stream` was called on a stream created with `cancellable: false`. |
+| 10 | `AlreadyCancelled` | `cancel_stream` was called on a stream that is already cancelled. |
+| 11 | `InsufficientFunds` | The sender's token balance is below `total_amount` at the time of `create_stream`. |
+| 12 | `VaultNotSet` | The Stream contract has not been initialized with a Vault address. |
+| 13 | `RegistryNotSet` | An optional registry call was attempted before the registry address was configured. |
 
-/* … truncated 3141 chars — edit only what you need near the top … */
+### Vault contract (codes 1-5)
+
+| Code | Name | Meaning |
+|---|---|---|
+| 1 | `AlreadyInitialized` | `initialize` was called a second time. |
+| 2 | `NotInitialized` | A function ran before `initialize`. |
+| 3 | `Unauthorized` | The caller is not the Stream contract address the Vault was initialized with. |
+| 4 | `InsufficientBalance` | A withdrawal was requested for more than the Vault holds for that token. |
+| 5 | `InvalidAmount` | A deposit or withdrawal amount is zero or negative. |
+
+### Registry contract (codes 1-4)
+
+| Code | Name | Meaning |
+|---|---|---|
+| 1 | `AlreadyInitialized` | `initialize` was called a second time. |
+| 2 | `NotInitialized` | A function ran before `initialize`. |
+| 3 | `Unauthorized` | The caller is not authorized to register or update streams. |
+| 4 | `StreamNotFound` | No stream entry exists in the registry for the given `stream_id`. |
