@@ -44,6 +44,7 @@ interface Stats {
   active_streams: number;
   total_streamed: string;
   total_withdrawn: string;
+  total_value_locked: string;
 }
 
 // cliff_ledger == start_ledger means "no cliff" -- tokens vest from ledger 1.
@@ -285,137 +286,239 @@ const streams = await fetchAllStreams(
   with `BigInt` before doing any arithmetic, as in the next section.
 </CalloutBox>
 
-## Paging through results
+## Caching indexed responses
 
-List endpoints are paginated with `limit` and `offset` query parameters and
-report the total number of matching rows in the `X-Total-Count` response
-header. A common need is "all streams for an address", which means walking
-every page. The examples below follow `X-Total-Count` with `limit=200`,
-increasing `offset` until every item has been collected, and throw on a non-OK
-response using the same error shape as the `get` helper above. Pick the tab for
-your language &mdash; the choice is remembered on this device.
-
-<Tabs group="integration-paging">
-<Tab label="TypeScript">
+The API is cheap to call, but an integration that renders the same page on
+every request still wants a cache -- and a badly keyed one is worse than none.
+Entries that survive a response-shape change, or that are shared between two
+deployments (a testnet indexer and a mainnet indexer), serve stale or
+wrong-scope data silently. The example below keys every cached response by a
+schema version, a deployment scope, the endpoint, and every endpoint parameter
+with its exact value:
 
 ```typescript
-async function fetchAll<T>(path: string): Promise<T[]> {
-  const limit = 200;
-  const items: T[] = [];
-  let offset = 0;
+// Bump this whenever the response shape your integration relies on changes
+// (a field is added, an amount switches from string to number, an endpoint
+// grows a new query parameter). Old entries then simply never match.
+const CACHE_SCHEMA_VERSION = "2";
 
-  while (true) {
-    const separator = path.includes("?") ? "&" : "?";
-    const res = await fetch(`${client["baseUrl"]}${path}${separator}limit=${limit}&offset=${offset}`);
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({}));
-      throw new Error(`${res.status} ${body.error ?? "unknown_error"}: ${body.message ?? res.statusText}`);
-    }
+// Scope entries to one deployment of the API. Two deployments (or the
+// testnet and mainnet indexers) must never share cached responses, because
+// the same stream id can resolve to different data on each.
+const DEPLOYMENT_ID = "stream-hive-api/testnet";
 
-    const page = (await res.json()) as T[];
-    items.push(...page);
+type QueryParams = Record<string, string | number>;
 
-    const totalHeader = res.headers.get("X-Total-Count");
-    const total = totalHeader === null ? null : Number(totalHeader);
-    offset += page.length;
+function cacheKey(
+  endpoint: string,
+  pathParams: Record<string, string> = {},
+  queryParams: QueryParams = {},
+): string {
+  // Fold every endpoint parameter into the key with its exact value, sorted
+  // for determinism. Path parameters keep distinct ids/addresses apart;
+  // query parameters keep ?limit=50&offset=0 apart from ?limit=50&offset=50.
+  const path = Object.entries(pathParams)
+    .sort()
+    .map(([name, value]) => `${name}=${value}`)
+    .join("&");
+  const query = Object.entries(queryParams)
+    .sort()
+    .map(([name, value]) => `${name}=${value}`)
+    .join("&");
+  return [CACHE_SCHEMA_VERSION, DEPLOYMENT_ID, endpoint, path, query].join("|");
+}
+```
 
-    // Stop when the server reports we've seen everything, or when a short
-    // page tells us there is nothing left to fetch.
-    if (page.length < limit) break;
-    if (total !== null && offset >= total) break;
+A small TTL cache around the client's `get` helper then looks like this. Note
+that it caches the raw parsed JSON payload -- the amount fields keep traveling
+as the exact decimal strings the API sent, and nothing in the cache layer ever
+touches `Number()` or `parseFloat()`:
+
+```typescript
+const TTL_MS = 30_000;
+const cache = new Map<string, { expiresAt: number; payload: unknown }>();
+
+async function cachedGet<T>(path: string, key: string): Promise<T> {
+  const hit = cache.get(key);
+  if (hit && hit.expiresAt > Date.now()) return hit.payload as T;
+
+  const res = await fetch(`${client["baseUrl"]}${path}`);
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(`${res.status} ${body.error ?? "unknown_error"}: ${body.message ?? res.statusText}`);
   }
 
-  return items;
+  const payload = (await res.json()) as T; // raw JSON: amounts stay strings
+  cache.set(key, { expiresAt: Date.now() + TTL_MS, payload });
+  return payload;
 }
 
-// Example: every stream paying a given recipient, across all pages.
-const allForRecipient = await fetchAll<StreamView>(
-  `/recipients/${encodeURIComponent("GABC...XYZ")}`,
+// One key per endpoint and per parameter combination -- never reuse a key
+// across endpoints, and never drop a parameter from it.
+const stats = await cachedGet<Stats>("/stats", cacheKey("stats"));
+const stream = await cachedGet<StreamView>(
+  `/streams/${encodeURIComponent("1")}`,
+  cacheKey("stream-by-id", { id: "1" }),
 );
+const page = await cachedGet<StreamView[]>(
+  "/streams?limit=50&offset=100",
+  cacheKey("list-streams", {}, { limit: 50, offset: 100 }),
+);
+
+// Parse an amount only at the point of use, straight from the cached string.
+const totalStreamed = BigInt(stats.total_streamed);
 ```
 
-</Tab>
-<Tab label="Python">
+The indexed data moves every poll interval, so keep the TTL at or below the
+indexer's poll interval (10 seconds by default) for anything user-facing; a
+longer TTL is fine for content that only changes on new events, such as a
+stream's `sender` or `recipient`.
 
-The same rule applies in Python: parse the string amounts with `int()`, never
-`float()`. This sums `withdrawable_amount` across every stream paid to one
-recipient, following the `X-Total-Count` header so it doesn't stop at the
-default page size:
+<CalloutBox variant="warning" title="A cache key missing scope goes stale silently">
+  If the key omits `CACHE_SCHEMA_VERSION`, entries written before a response
+  shape change keep being served with no error anywhere. If it omits the
+  deployment scope, a testnet response can be served for a mainnet request
+  with the same stream id. And if you "simplify" cached amounts into numbers
+  on the way in, you reintroduce the precision loss above
+  2<sup>53</sup> that [API Overview: response conventions](/docs/api/overview#response-conventions)
+  and the warning earlier on this page are about -- cache the strings the API
+  sent and parse with `BigInt` where you compute.
+</CalloutBox>
 
-```python
-import requests
+## Aborting an obsolete read when the wallet changes
 
-BASE_URL = "http://localhost:8080"
+In a browser integration the connected wallet can change at any moment: the
+user switches accounts in their wallet popup while your request for the
+previous account is still in flight. Rendering that late response paints
+somebody else's streams. Two guards make the read safe: an `AbortController`
+whose `signal` is passed to `fetch` so the superseded request is actually
+cancelled, and a request-scoped token so a response that already resolved
+before the abort still cannot be rendered:
 
+```typescript
+let selectedWallet: string = "GABC...XYZ";
 
-def total_withdrawable(recipient: str) -> int:
-    total, offset = 0, 0
-    while True:
-        res = requests.get(
-            f"{BASE_URL}/recipients/{recipient}",
-            params={"limit": 200, "offset": offset},
-            timeout=10,
-        )
-        res.raise_for_status()
-        page = res.json()
-        total += sum(int(stream["withdrawable_amount"]) for stream in page)
-        offset += len(page)
-        if not page or offset >= int(res.headers["X-Total-Count"]):
-            return total
+// One mutable controller for the in-flight read; replaced whenever the
+// selection changes.
+let readController: AbortController | null = null;
 
+async function loadStreamsForSelectedWallet(): Promise<void> {
+  // Capture who this request is for. Everything below is only allowed to
+  // render if the selection is still this wallet when the data arrives.
+  const walletAtRequestStart = selectedWallet;
 
-print(total_withdrawable("GDEF...UVW"))  # total in stroops
-```
+  // Cancel the previous selection's read, then arm a fresh signal.
+  readController?.abort();
+  const controller = new AbortController();
+  readController = controller;
 
-</Tab>
-<Tab label="Rust">
-
-The same read in Rust, using `reqwest` and `serde`. The amounts deserialize as
-`String` and are parsed into `i128`, which is the same representation the API
-uses on the wire. This reads the first page of a recipient's streams (the
-default page size is 50):
-
-```toml
-[dependencies]
-reqwest = { version = "0.12", features = ["json"] }
-serde = { version = "1", features = ["derive"] }
-tokio = { version = "1", features = ["full"] }
-```
-
-```rust
-use serde::Deserialize;
-
-#[derive(Deserialize)]
-struct StreamView {
-    id: String,
-    status: String,
-    // Amounts are i128 values serialized as strings, so parse them explicitly.
-    withdrawable_amount: String,
-}
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let streams: Vec<StreamView> = reqwest::get("http://localhost:8080/recipients/GDEF...UVW")
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-
-    let mut total: i128 = 0;
-    for stream in &streams {
-        println!(
-            "stream {} ({}): {}",
-            stream.id, stream.status, stream.withdrawable_amount
-        );
-        total += stream.withdrawable_amount.parse::<i128>()?;
+  let streams: StreamView[];
+  try {
+    const res = await fetch(
+      `/recipients/${encodeURIComponent(walletAtRequestStart)}`,
+      { signal: controller.signal },
+    );
+    if (!res.ok) {
+      throw new Error(`GET /recipients/:address -> ${res.status}`);
     }
-    println!("total withdrawable (stroops): {total}");
-    Ok(())
+    streams = (await res.json()) as StreamView[];
+  } catch (err) {
+    // An abort means the user moved on to another wallet -- that is not a
+    // failure, so swallow it instead of reporting it to your error tracker.
+    if (err instanceof DOMException && err.name === "AbortError") return;
+    throw err;
+  }
+
+  // The signal only cancels requests that are still pending. A fetch that
+  // resolved just before the wallet changed can still arrive here, so compare
+  // the request-scoped wallet against the current selection and drop stale data.
+  if (walletAtRequestStart !== selectedWallet) return;
+
+  renderStreamsFor(walletAtRequestStart, streams);
+}
+
+// Wire this to the wallet's account-changed event.
+function onWalletChanged(nextWallet: string): void {
+  selectedWallet = nextWallet;
+  void loadStreamsForSelectedWallet();
+}
+
+function renderStreamsFor(wallet: string, streams: StreamView[]): void {
+  // Render only this wallet's streams.
 }
 ```
 
-</Tab>
-</Tabs>
+The token check is not redundant belt-and-braces: `abort()` fires
+`AbortError` only for requests that have not settled yet, so the guard is what
+catches a response that resolved microseconds before the selection changed.
+
+## A read-only monitor for CI or scripts
+
+A scheduled CI job that records what the indexer currently observes is the
+cheapest way to notice an indexer stall or an unexpectedly terminal stream
+status. Everything the monitor needs is two HTTP reads: `GET /ready` reports
+the `latest_ledger` the indexer has observed, and `GET /streams/:id` reports
+that stream's `status`. The API is read-only -- there is no signing identity,
+wallet, secret key, or transaction submission anywhere in this script -- so it
+is safe to run from CI with nothing but the public base URL. Node 20+ ships a
+global `fetch`, so the script has zero dependencies:
+
+```javascript
+#!/usr/bin/env node
+// stream-hive-smoke.mjs -- Node 20+, no dependencies. Reads only: this never
+// signs or submits anything, so it needs no wallet or secret key.
+
+const API_BASE = process.env.STREAM_HIVE_API_BASE ?? "http://localhost:8080";
+const STREAM_ID = process.env.STREAM_HIVE_STREAM_ID ?? "1";
+
+async function getJson(path) {
+  const res = await fetch(`${API_BASE}${path}`);
+  if (!res.ok) {
+    throw new Error(`GET ${path} -> ${res.status} ${res.statusText}`);
+  }
+  return res.json();
+}
+
+try {
+  const ready = await getJson("/ready");
+  const stream = await getJson(`/streams/${encodeURIComponent(STREAM_ID)}`);
+
+  // Record the observed ledger and this stream's status. A scheduled job can
+  // append these two lines to its log over time and alert on a ledger that
+  // stops advancing (indexer stalled) or an unexpected stream status.
+  console.log(`observed latest_ledger: ${ready.latest_ledger}`);
+  console.log(`stream ${STREAM_ID} status: ${stream.status}`);
+} catch (err) {
+  console.error(`stream-hive smoke check failed: ${err.message}`);
+  process.exitCode = 1;
+}
+```
+
+If your CI image has `curl` but not Node, the same two reads as a shell step --
+`curl -f` already turns any non-OK or unreachable response into a non-zero
+exit:
+
+```bash
+set -euo pipefail
+
+API_BASE="${STREAM_HIVE_API_BASE:-http://localhost:8080}"
+STREAM_ID="${STREAM_HIVE_STREAM_ID:-1}"
+
+latest_ledger="$(
+  curl -fsS "$API_BASE/ready" | sed -n 's/.*"latest_ledger":\([0-9]*\).*/\1/p'
+)"
+status="$(
+  curl -fsS "$API_BASE/streams/$STREAM_ID" | sed -n 's/.*"status":"\([a-z]*\)".*/\1/p'
+)"
+
+printf 'observed latest_ledger: %s\n' "$latest_ledger"
+printf 'stream %s status: %s\n' "$STREAM_ID" "$status"
+```
+
+Read `GET /ready`'s `synced` and `indexed_streams` fields the same way if you
+want the smoke step to also fail on an indexer that is up but has fallen behind
+-- see [API Overview: readiness](/docs/api/overview#get-ready) for what each field
+means.
 
 ## Computing `streamed_amount` client-side
 

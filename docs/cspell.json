@@ -48,7 +48,10 @@
     "Playwright",
     "unparked",
     "stellarhive",
-    "StreamError"
+    "StreamError",
+    "abortable",
+    "AbortController",
+    "AbortError"
   ],
   "ignoreRegExpList": [
     "/C[A-Z0-9]{55}/g",
