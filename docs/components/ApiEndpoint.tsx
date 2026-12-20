@@ -17,10 +17,17 @@ export default function ApiEndpoint({
   method,
   path,
   description,
+  href,
 }: {
   method: Method;
   path: string;
   description?: string;
+  /**
+   * When provided, the route is actually openable and the path is rendered as
+   * a navigational link. When omitted, the path is treated as an illustrative
+   * code sample and rendered as non-interactive `<code>`.
+   */
+  href?: string;
 }) {
   const [copied, setCopied] = useState(false);
   const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);

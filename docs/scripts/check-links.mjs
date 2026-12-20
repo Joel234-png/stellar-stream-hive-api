@@ -10,6 +10,7 @@ const DOCS_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..
 const PAGES_DIR = path.join(DOCS_ROOT, "app", "docs");
 const LINK = /\]\(([^)\s]+)\)/g;
 const HEADING = /^#{1,6}\s+(.+?)\s*$/;
+const FENCE = /^\s*(`{3,}|~{3,})/;
 
 async function findPages(dir) {
   const entries = await readdir(dir, { withFileTypes: true });
@@ -22,16 +23,41 @@ async function findPages(dir) {
   return files;
 }
 
-// Returns the page's lines with fenced code blocks removed.
-function proseLines(text) {
-  let inFence = false;
+// Returns the page's lines with fenced code blocks removed. Handles fences
+// with language info strings (```bash) and tilde fences (~~~), and only closes
+// a fence with a matching marker of at least the opening length.
+export function proseLines(text) {
+  let fence = null;
   return text.split("\n").map((line) => {
-    if (line.trimStart().startsWith("```")) {
-      inFence = !inFence;
-      return null;
+    const match = line.match(FENCE);
+    if (match) {
+      const marker = match[1];
+      if (fence === null) {
+        fence = marker;
+        return null;
+      }
+      if (marker[0] === fence[0] && marker.length >= fence.length) {
+        fence = null;
+        return null;
+      }
     }
-    return inFence ? null : line;
+    return fence === null ? line : null;
   });
+}
+
+// Extracts internal link targets from a single prose line, skipping external
+// links and anything that is not a /docs or #anchor reference.
+export function extractInternalLinks(line) {
+  if (line === null) return [];
+  const targets = [];
+  for (const match of line.matchAll(LINK)) {
+    const target = match[1];
+    if (/^(https?:|mailto:)/.test(target)) continue;
+    const [urlPath] = target.split("#");
+    if (urlPath && !urlPath.startsWith("/docs")) continue;
+    targets.push(target);
+  }
+  return targets;
 }
 
 function routeToFile(urlPath) {
@@ -59,13 +85,8 @@ const broken = [];
 
 for (const file of pages) {
   lines.get(file).forEach((line, index) => {
-    if (line === null) return;
-    for (const match of line.matchAll(LINK)) {
-      const target = match[1];
-      if (/^(https?:|mailto:)/.test(target)) continue;
-
+    for (const target of extractInternalLinks(line)) {
       const [urlPath, hash = ""] = target.split("#");
-      if (urlPath && !urlPath.startsWith("/docs")) continue;
 
       const targetFile = urlPath ? routeToFile(urlPath) : file;
       const where = `${path.relative(DOCS_ROOT, file)}:${index + 1}`;
@@ -79,9 +100,11 @@ for (const file of pages) {
   });
 }
 
-if (broken.length > 0) {
-  console.error(broken.join("\n"));
-  process.exitCode = 1;
-} else {
-  console.log(`Checked ${pages.length} pages: all internal links resolve.`);
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  if (broken.length > 0) {
+    console.error(broken.join("\n"));
+    process.exitCode = 1;
+  } else {
+    console.log(`Checked ${pages.length} pages: all internal links resolve.`);
+  }
 }
