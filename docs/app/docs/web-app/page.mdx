@@ -106,88 +106,17 @@ you enter in that case -- the app trusts them for the conversion.
   on-chain schedule is the ledger numbers, not the calendar dates.
 </CalloutBox>
 
-## Inspecting a stream as a read-only observer
+### Why an estimated date can move slightly
 
-You do not need a connected wallet to view a stream's details. Any stream's
-detail page (e.g. `/streams/<id>`) is publicly accessible via a direct link --
-paste it in a browser and the page loads without prompting Freighter. This
-makes it easy to share a stream with an external reviewer, auditor, or
-counterparty who does not hold either end of the stream.
+The app estimates a date as `current ledger + (seconds until date ÷ ~5)`. Because
+actual ledger close times drift around 5 seconds, the date shown for a given
+ledger can shift by a few seconds or minutes between page loads. To compare
+estimates over time, record:
 
-As a read-only observer (no wallet connected or a wallet that is neither the
-sender nor the recipient), you can see all of the following metadata:
-
-| Field | Where it comes from |
-| --- | --- |
-| Stream ID | Indexer API (`/streams/<id>`) |
-| Sender address | Indexed from the `create_stream` event |
-| Recipient address | Indexed from the `create_stream` event |
-| Token contract address | Indexed from the `create_stream` event |
-| Total amount | Indexed from the `create_stream` event |
-| Start, cliff, and end ledgers | Indexed from the `create_stream` event |
-| Status badge (Scheduled / Active / Completed / Cancelled) | Derived client-side from current ledger |
-| Live **Streamed** and **Withdrawable** figures | Computed client-side by `useLiveBalance` |
-| Progress bar | Derived client-side from streamed vs. total |
-
-None of these fields require a signature or a connected wallet -- they are all
-either stored in the indexer or computed from public on-chain data.
-
-**What is not available to a read-only observer:**
-
-- The **Withdraw** button (shown only to the recipient's connected wallet).
-- The **Cancel stream** button (shown only to the sender's connected wallet,
-  and only for cancellable streams).
-- Any wallet balance or transaction history -- the app never reads those for
-  a third party.
-
-To share a stream, copy the URL from your browser's address bar on any stream
-detail page and send it directly. The recipient can open it, verify the
-metadata, and connect their own wallet when they are ready to withdraw.
-
-<CalloutBox variant="info" title="Sharing a stream link">
-  The stream detail URL is stable and does not encode wallet session state.
-  Anyone with the link can view the same read-only metadata regardless of
-  which wallet (if any) they have connected.
-</CalloutBox>
-
-## Indexed balance vs. pre-signing quote
-
-Two different balance values can appear while you interact with a stream, and
-they can differ:
-
-**Indexed balance** (shown in the stream list on `/sending` and `/receiving`)
--- the `withdrawable_amount` last recorded by the indexer API. The indexer
-polls Soroban RPC every 10 seconds (`POLL_INTERVAL_SECS`), so this value can
-lag the current ledger by up to that interval. It reflects the balance at the
-time the indexer last synced, not at this exact moment.
-
-**Pre-signing quote** (shown in the **Withdraw** dialog after you click
-**Withdraw**) -- the app re-fetches `withdrawable_amount` directly from the
-contract on-chain at submit time, immediately before constructing the
-transaction. This is the freshest possible value: it accounts for every ledger
-that has closed since the indexer last polled.
-
-### How to interpret differing values
-
-If the balance in the stream list is lower than the amount shown in the
-Withdraw dialog, the indexed value is simply stale -- the stream has continued
-to accrue since the last indexer poll. This is expected and not an error.
-
-If the Withdraw dialog shows **less** than the stream list (unusual), it means
-the indexer cached a value from before a recent withdrawal by the same
-recipient.
-
-**For any action that moves funds, always use the pre-signing quote** -- the
-value shown in the Withdraw dialog after clicking **Withdraw**. The indexed
-balance in the list is useful for at-a-glance monitoring but should not be
-relied on for exact transaction amounts.
-
-<CalloutBox variant="warning" title="Custom withdrawal amounts">
-  If you enter a **Custom amount** in the Withdraw dialog that exceeds the
-  pre-signing on-chain quote, the contract will reject the transaction. Use
-  **Max withdrawable** (the default) unless you have a specific reason to
-  withdraw less.
-</CalloutBox>
+- `start_ledger`, `cliff_ledger`, and `end_ledger` for the stream
+- the current ledger sequence at the moment you looked
+- the wall-clock time (UTC) of that observation
+- the date the app displayed
 
 ## Your streams
 
@@ -286,6 +215,58 @@ Only visible to the sender, and only when the stream was created with
   permanently at that ledger. If you're unsure, double-check the amounts
   shown in the confirmation dialog before signing.
 </CalloutBox>
+
+## Reviewing an upcoming payment stream
+
+Before signing, check every field in the creation form. Example using
+test-only values on **Test Net**:
+
+| Field | Example value | What to check |
+| --- | --- | --- |
+| Recipient | `GBTESTRECIPIENTPLACEHOLDERXXXXXXXXXXXXXXXXXXXXXXXXXXXX` | Starts with `G`, matches the address the recipient gave you character for character. |
+| Amount | `100` (test XLM) | Correct token and decimal places; your balance covers it. |
+| Schedule | Start in 1 hour, end in 7 days | Start is in the future, end is after start, and the duration matches the agreed payment period. |
+
+Only approve the transaction in Freighter once all three match. Freighter's
+signing prompt should show the same network (**Test Net**) as the app.
+
+## Telling "no streams" apart from filtered-out streams
+
+An empty **Your streams** list can mean two different things:
+
+- **No streams exist** for the connected account: the list shows an empty
+  state and no filters, search text, or status tabs are active.
+- **Streams are hidden by filters**: a status tab other than **All** is
+  selected, the search box contains text, or a filter chip/badge is shown.
+
+To recover the original result set, clear the search box, reset any active
+filters, and select the **All** tab. If the list is still empty, also confirm
+you are connected with the expected account and network.
+
+## Sharing a stream link with its network context
+
+A stream ID is only meaningful on the network it was created on. When sharing
+a stream, copy:
+
+- The full stream URL from the browser address bar.
+- The network name (for example, **Test Net**) and, if relevant, the app's
+  base URL.
+
+The receiving user should open the link, confirm the app's network matches
+the one you shared, and switch Freighter to that same network. If the stream
+is not found, the most likely cause is a network mismatch.
+
+## Locating a confirmed transaction in the explorer
+
+After a transaction confirms, copy its hash, for example the placeholder
+`0000000000000000000000000000000000000000000000000000000000000000`, and search
+for it in a Stellar block explorer such as
+[Stellar Expert](https://stellar.expert/explorer/testnet).
+
+Make sure the explorer is set to the same network as the app: the network
+appears in the explorer URL (`/testnet` or `/public`) or its network
+selector. A hash that exists on Test Net will not be found on Mainnet, so a
+"not found" result usually means the explorer is on the wrong network.
 
 ## Troubleshooting
 
