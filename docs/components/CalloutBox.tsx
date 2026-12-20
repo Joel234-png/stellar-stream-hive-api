@@ -2,11 +2,14 @@ import type { ReactNode } from "react";
 
 type Variant = "info" | "warning" | "success" | "danger";
 
-const STYLES: Record<Variant, { wrapper: string; code: string; icon: ReactNode; label: string }> = {
+const STYLES: Record<
+  Variant,
+  { wrapper: string; link: string; icon: ReactNode; label: string }
+> = {
   info: {
     wrapper:
       "border-blue-400 bg-blue-50 text-blue-900 dark:border-blue-800 dark:bg-blue-950 dark:text-blue-100",
-    code: "[&_code]:bg-blue-100 [&_code]:text-blue-950 dark:[&_code]:bg-blue-900 dark:[&_code]:text-blue-50",
+    link: "[&_a]:text-blue-800 [&_a]:underline [&_a]:decoration-blue-700/60 [&_a:hover]:decoration-blue-800 [&_a]:focus-visible:outline-blue-700 dark:[&_a]:text-blue-200 dark:[&_a]:decoration-blue-300/60 dark:[&_a:hover]:decoration-blue-200 dark:[&_a]:focus-visible:outline-blue-300",
     icon: (
       <svg
         aria-hidden="true"
@@ -27,7 +30,7 @@ const STYLES: Record<Variant, { wrapper: string; code: string; icon: ReactNode; 
   warning: {
     wrapper:
       "border-amber-400 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100",
-    code: "[&_code]:bg-amber-100 [&_code]:text-amber-950 dark:[&_code]:bg-amber-900 dark:[&_code]:text-amber-50",
+    link: "[&_a]:text-amber-800 [&_a]:underline [&_a]:decoration-amber-700/60 [&_a:hover]:decoration-amber-800 [&_a]:focus-visible:outline-amber-700 dark:[&_a]:text-amber-200 dark:[&_a]:decoration-amber-300/60 dark:[&_a:hover]:decoration-amber-200 dark:[&_a]:focus-visible:outline-amber-300",
     icon: (
       <svg
         aria-hidden="true"
@@ -48,7 +51,7 @@ const STYLES: Record<Variant, { wrapper: string; code: string; icon: ReactNode; 
   success: {
     wrapper:
       "border-emerald-400 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100",
-    code: "[&_code]:bg-emerald-100 [&_code]:text-emerald-950 dark:[&_code]:bg-emerald-900 dark:[&_code]:text-emerald-50",
+    link: "[&_a]:text-emerald-800 [&_a]:underline [&_a]:decoration-emerald-700/60 [&_a:hover]:decoration-emerald-800 [&_a]:focus-visible:outline-emerald-700 dark:[&_a]:text-emerald-200 dark:[&_a]:decoration-emerald-300/60 dark:[&_a:hover]:decoration-emerald-200 dark:[&_a]:focus-visible:outline-emerald-300",
     icon: (
       <svg
         aria-hidden="true"
@@ -69,7 +72,7 @@ const STYLES: Record<Variant, { wrapper: string; code: string; icon: ReactNode; 
   danger: {
     wrapper:
       "border-red-400 bg-red-50 text-red-900 dark:border-red-800 dark:bg-red-950 dark:text-red-100",
-    code: "[&_code]:bg-red-100 [&_code]:text-red-950 dark:[&_code]:bg-red-900 dark:[&_code]:text-red-50",
+    link: "[&_a]:text-red-800 [&_a]:underline [&_a]:decoration-red-700/60 [&_a:hover]:decoration-red-800 [&_a]:focus-visible:outline-red-700 dark:[&_a]:text-red-200 dark:[&_a]:decoration-red-300/60 dark:[&_a:hover]:decoration-red-200 dark:[&_a]:focus-visible:outline-red-300",
     icon: (
       <svg
         aria-hidden="true"
@@ -111,7 +114,7 @@ export default function CalloutBox({
         <span className="min-w-0 break-words">{title ?? style.label}</span>
       </p>
       <div
-        className={`min-w-0 max-w-full break-words text-sm leading-relaxed [overflow-wrap:anywhere] [&>p]:m-0 [&>p+p]:mt-2 [&>ul]:mt-2 [&>ol]:mt-2 [&>ul]:pl-5 [&>ol]:pl-5 [&_li]:mt-1 [&_a]:underline [&_a]:break-words [&_code]:rounded [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.85em] ${style.code}`}
+        className={`text-sm leading-relaxed [&>p]:m-0 [&>p+p]:mt-2 [&_a]:rounded-sm [&_a]:focus-visible:outline-2 [&_a]:focus-visible:outline-offset-2 ${style.link}`}
       >
         {children}
       </div>
