@@ -166,6 +166,29 @@ cliff, and the edges.
   cliff in both. Integrators should use the contract's values as the reference.
 </CalloutBox>
 
+### Total duration vs. elapsed ledgers
+
+`total_duration` is fixed for the life of the stream; `elapsed` changes with
+every ledger. Take a small schedule with `start_ledger = 100` and
+`end_ledger = 110`:
+
+```text
+ledger:   100  101  102  103  104  105  106  107  108  109  110
+          |----|----|----|----|----|----|----|----|----|----|
+        start                                               end
+
+total_duration = 110 - 100 = 10      (the denominator, never changes)
+
+current_ledger   elapsed = min(current, 110) - 100   fraction streamed
+     100                  0                              0/10
+     104                  4                              4/10
+     110                 10                             10/10
+     115                 10 (capped)                    10/10
+```
+
+Only `elapsed` (the numerator) moves. The denominator is always
+`total_duration`, so the fraction reaches exactly 1 at `end_ledger`.
+
 ## Worked example: a 30-day, 3,000 XLM payroll stream
 
 Say an employer streams **3,000 XLM** to a contractor over **30 days**, with no
@@ -209,6 +232,21 @@ Now suppose the recipient withdraws 500 XLM at the 7.5-day mark. From then on,
 streamed_amount   = 15_000_000_000  (unchanged -- withdrawals don't affect accrual)
 withdrawable       = 15_000_000_000 - 5_000_000_000 = 10_000_000_000  (1,000 XLM)
 ```
+
+## Worked example: two partial claims
+
+Using the same stream (`total_amount = 30_000_000_000`, `start_ledger =
+1_000_000`, `total_duration = 518,400`), the recipient claims everything
+withdrawable at two different ledgers:
+
+| Step | `current_ledger` | `elapsed` | `streamed_amount` | Claimed | Cumulative `withdrawn` | Remaining in stream (`total_amount - withdrawn`) |
+|---|---:|---:|---:|---:|---:|---:|
+| Claim 1 (day 5) | 1,086,400 | 86,400 | 5,000,000,000 | 5,000,000,000 (500 XLM) | 5,000,000,000 | 25,000,000,000 (2,500 XLM) |
+| Claim 2 (day 12) | 1,207,360 | 207,360 | 12,000,000,000 | 7,000,000,000 (700 XLM) | 12,000,000,000 | 18,000,000,000 (1,800 XLM) |
+
+The second claim pays only `12_000_000_000 - 5_000_000_000`, because
+`withdrawable_amount = streamed_amount - withdrawn`. The remaining 1,800 XLM
+continues to accrue until `end_ledger`.
 
 ## Why multiply before divide
 
@@ -272,6 +310,23 @@ orders of magnitude beyond any realistic stream. The reference implementation
 still uses `checked_mul`/`checked_div` and returns a typed error rather than
 panicking or silently wrapping, because "never practically reachable" is not
 the same guarantee as "provably unreachable," and this is money-handling code.
+
+### Repeating fractions: integer checkpoints
+
+Pick a stream whose per-ledger share is a repeating fraction:
+`total_amount = 100`, `start_ledger = 0`, `end_ledger = 3`, so each ledger is
+worth `100 / 3 = 33.333...` units.
+
+| `current_ledger` | Exact value | `streamed_amount = (100 * elapsed) / 3` | Truncated remainder |
+|---:|---:|---:|---:|
+| 0 | 0 | 0 | 0 |
+| 1 | 33.333... | 33 | 0.333... |
+| 2 | 66.666... | 66 | 0.666... |
+| 3 (end) | 100 | 100 | 0 |
+
+Each checkpoint is floored, but the truncation is never carried forward: every
+read recomputes from `total_amount`. At `end_ledger` the product `100 * 3`
+divides evenly, so the full 100 units are streamed and nothing is lost.
 
 ## Cliff behavior
 
