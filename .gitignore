@@ -12,13 +12,47 @@
 /docs/next-env.d.ts
 /docs/.turbo
 /docs/public/search-index.json
+/docs/public/markdown/
+
+## Test snapshots and coverage
+__snapshots__/
+*.snap
+/docs/coverage/
+.nyc_output/
+
+## Test artifacts
+/docs/test-results/
+/docs/playwright-report/
+/docs/blob-report/
+/docs/__snapshots__/
+**/__snapshots__/
+**/*.snap
+
+## Test artifacts
+/docs/test-results/
+/docs/playwright-report/
+/docs/blob-report/
+**/__snapshots__/
+**/*.snap
 
 ## Env
 .env
 *.env
 !.env.example
 
-## OS / editor
+## Test / snapshot artifacts
+/testsnapshot/
+/test-snapshot/
+/testsnapshot*
+**/__tests__/**/__snapshots__/
+/docs/test-results/
+/docs/playwright-report/
+/docs/blob-report/
+/docs/coverage/
+/coverage/
+*.log
+
+## Node / editor
 .DS_Store
 Thumbs.db
 .vscode/
@@ -30,5 +64,13 @@ Thumbs.db
 /docs/test-results/
 /docs/playwright-report/
 /docs/blob-report/
+
+## Test snapshots and coverage
 **/__snapshots__/
 **/*.snap
+coverage/
+
+## Logs and caches
+*.log
+**/.turbo
+.cache/
