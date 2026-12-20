@@ -93,6 +93,41 @@ error rather than silently wrapping or panicking, consistent with every other
 amount computation in this API (see
 [Streaming Math: overflow](/docs/concepts/streaming-math#why-multiply-before-divide)).
 
+## Where each field is computed
+
+Every number in this response is computed on read, from the indexer's
+in-memory state -- there is no database behind `/stats` and no stored snapshot
+of yesterday's totals. The handler `get_stats` in `api/src/routes/stats.rs`
+takes the full set of indexed streams from `AppState::all_streams`
+(`api/src/state.rs`), uses `AppState::latest_ledger` (the most recent ledger
+the indexer observed) as "now", and folds every stream into the totals below.
+The per-stream inputs it folds are built by `Stream::to_view` and
+`Stream::effective_status` in `api/src/models/mod.rs`, which in turn call the
+accrual functions in `api/src/streaming_math.rs`. Because everything is
+computed at request time, totals move as `create`/`withdraw`/`cancel` events
+are indexed, and `total_streamed` also moves as `latest_ledger` advances and
+live accrual grows. Two calls a few seconds apart can legitimately differ.
+
+| Field | What it counts or sums | Source of truth |
+|---|---|---|
+| `total_streams` | Every stream the indexer has observed, in any status. | `streams.len()` over the map returned by `AppState::all_streams` (`api/src/state.rs`), populated as `create` events decoded in `api/src/indexer/events.rs` are stored. |
+| `active_streams` | Streams whose read-time status is `Active` (not `Pending`, see the note above). | `Stream::effective_status` in `api/src/models/mod.rs`, reached through `Stream::to_view` with `latest_ledger` as the current ledger. |
+| `total_streamed` | The `streamed_amount` of every stream, summed. | Live accrual from `streamed_amount` in `api/src/streaming_math.rs`, computed by `Stream::to_view`; for cancelled streams the value frozen in `Stream.cancelled_streamed`, set by `AppState::record_cancellation` from the `cancel` event. |
+| `total_withdrawn` | The `withdrawn` amount of every stream, summed. | `Stream.withdrawn` (`api/src/models/mod.rs`), advanced by `AppState::record_withdrawal` in `api/src/state.rs` as `withdraw` events are indexed. |
+| `total_value_locked` | Funds still held for each stream: `total_amount - withdrawn` for streams that are not cancelled, and the unclaimed recipient share (`withdrawable_amount`) for cancelled ones. | Computed inline in `get_stats` (`api/src/routes/stats.rs`); the cancelled-stream share comes from `withdrawable_amount` in `api/src/streaming_math.rs`. |
+
+The accrual formula behind `streamed_amount` (linear, multiply-before-divide)
+is the same one described in
+[Streaming Math: deriving the formula](/docs/concepts/streaming-math#deriving-the-formula),
+and the event decode that feeds the stored fields is covered in
+[Indexer Architecture: decoding and in-memory state](/docs/api/indexer-architecture#decoding-and-in-memory-state).
+Every amount in the response is an exact decimal string (`"184500000000000"`,
+never a float) because the `serde_amount` module in `api/src/models/mod.rs`
+serializes each i128 as a string, matching the API's
+[response conventions](/docs/api/overview#response-conventions). The sums use
+`checked_add`, so an i128 overflow surfaces as the `500 internal_error`
+described above rather than a wrapped total.
+
 ## Comparison to the Registry contract's `get_stats`
 
 The [Registry contract](/docs/contracts/registry#get_stats) exposes an

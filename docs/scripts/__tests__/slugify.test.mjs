@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { slugify } from "../slugify.mjs";
+import { extractLinks } from "../check-links.mjs";
 
 test("lowercases and hyphenates simple headings", () => {
   assert.equal(slugify("Getting Started"), "getting-started");
@@ -39,4 +40,26 @@ test("does not add a numeric suffix for repeated headings", () => {
   // future change doesn't silently assume dedup is handled here.
   assert.equal(slugify("Overview"), "overview");
   assert.equal(slugify("Overview"), "overview");
+});
+
+test("ignores URL-shaped text inside fenced code blocks but keeps real links", () => {
+  const fixture = [
+    "# Example",
+    "",
+    "See the [real guide](./guide.md) for details.",
+    "",
+    "```bash",
+    "curl https://example.com/api/v1/things",
+    "```",
+    "",
+    "```markdown",
+    "[fake link](./does-not-exist.md)",
+    "```",
+    "",
+    "Also check [another](./other.md).",
+  ].join("\n");
+
+  const links = extractLinks(fixture).map((link) => link.url);
+
+  assert.deepEqual(links, ["./guide.md", "./other.md"]);
 });

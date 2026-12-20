@@ -50,7 +50,8 @@ To create or interact with a stream you'll need:
   [Integration Guide](/docs/integration).
 - **Node.js 20+**, only if you're running the
   [web app](https://github.com/Stellar-Hive/stellar-stream-hive-frontend) or
-  this docs site locally.
+  this docs site locally. See [Running the docs site locally](#running-the-docs-site-locally)
+  for setup steps and expected output.
 - **Rust + the `wasm32v1-none` target**, only if you're building the
   [contracts](https://github.com/Stellar-Hive/stellar-stream-hive-contract)
   from source. The contract repo pins `wasm32v1-none` (via its
@@ -166,9 +167,15 @@ stellar keys generate sender --network testnet --fund
 stellar keys generate recipient --network testnet --fund
 ```
 
-Both commands write a local key pair and hit Friendbot to fund the new address
-on testnet. These named identities (`sender`, `recipient`) are what the
-`--source` flag in later steps refers to.
+**Expected output** for each command (the address changes each run):
+
+```
+Generating new key with public address: GABC...XYZ
+Generating new key with public address: GDEF...UVW
+```
+
+Each line ending without an error means the keypair was written to your local
+key store and the account was funded via Friendbot.
 
   </div>
   <div>
@@ -195,9 +202,15 @@ stellar contract invoke \
   --cancellable true
 ```
 
-`--source sender` is the signing flag -- the CLI looks up the `sender` key
-pair created in Step 1 and signs the transaction with it. Stream IDs start at
-`1`, so the first stream on a fresh deployment returns `1`.
+**Expected output** -- the CLI prints the new stream ID as a JSON integer:
+
+```
+1
+```
+
+Stream IDs start at `1`, so the first stream on a fresh deployment returns `1`.
+If you see `Error(Contract, #N)` instead, look up `N` in the
+[error code tables](#troubleshooting-error-codes) below.
 
   </div>
   <div>
@@ -212,7 +225,14 @@ stellar contract invoke \
   -- withdrawable_amount --stream_id 1
 ```
 
-or query the indexer API once it is ready and has picked up the `create`
+**Expected output** -- the withdrawable amount in stroops, increasing each
+time you re-run:
+
+```
+"138888"
+```
+
+Or query the indexer API once it is ready and has picked up the `create`
 event (polls every 10 seconds -- first check [`GET /ready`](/docs/api/overview#get-ready)
 reports `synced: true` and `contract_configured: true`, then query the
 stream; see [API Reference](/docs/api/overview)):
@@ -220,6 +240,12 @@ stream; see [API Reference](/docs/api/overview)):
 ```bash
 curl https://<your-api-host>/ready
 curl https://<your-api-host>/streams/1
+```
+
+**Expected output** for `/ready` before and after the indexer catches up:
+
+```json
+{ "synced": true, "contract_configured": true, "latest_ledger": 12345678 }
 ```
 
   </div>
@@ -237,9 +263,15 @@ stellar contract invoke \
   --stream_id 1
 ```
 
-`--source recipient` signs the transaction with the `recipient` key created in
-Step 1. The contract enforces that only `recipient` may withdraw -- passing any
-other `--source` returns `Unauthorized` (error code 3).
+**Expected output** -- the amount withdrawn in stroops (varies by how much
+time has passed):
+
+```
+"277777"
+```
+
+An empty result (`""`) means nothing was withdrawable at that ledger yet --
+re-run after a few seconds and the amount will appear.
 
   </div>
 </Steps>
@@ -290,6 +322,54 @@ withdrawn yet:
 
 At the cliff, the recipient can withdraw the full 50 XLM accrued since the
 start, not just the portion that accrues after the cliff.
+
+## Running the docs site locally
+
+If you are working on the docs site itself (or want to preview these pages
+locally before deploying), install the Node.js dependencies once, then start
+the dev server:
+
+```bash
+cd docs
+npm install
+npm run dev
+```
+
+**Expected output** -- Next.js prints a local URL when the server is ready:
+
+```
+  ▲ Next.js 14.x.x
+  - Local:        http://localhost:3000
+  - Environments: .env
+```
+
+Open `http://localhost:3000` in your browser. The docs site is ready when that
+page loads without a 404 or connection-refused error.
+
+### Environment variables and when to restart
+
+The docs site reads environment variables **at startup**. Changes to your
+`.env` file (copied from `.env.example`) are **not** picked up while the
+server is running -- you must stop the dev server (`Ctrl+C`) and re-run
+`npm run dev` after editing any of these:
+
+| Variable | What changes when you edit it | Restart required? |
+| --- | --- | --- |
+| `NEXT_PUBLIC_SITE_URL` | The absolute URL embedded in JSON-LD structured data (`TechArticleJsonLd`). | **Yes** -- `NEXT_PUBLIC_*` variables are inlined at build/startup time. |
+
+After restarting, verify the new value is active by opening
+`http://localhost:3000` and checking that the page loads correctly. For
+`NEXT_PUBLIC_SITE_URL`, you can confirm the value by inspecting the page
+source and searching for the JSON-LD `<script type="application/ld+json">`
+block -- the `url` field should reflect your new setting.
+
+<CalloutBox variant="info" title="NEXT_PUBLIC_ variables are client-visible">
+  Any variable prefixed `NEXT_PUBLIC_` is bundled into the client-side
+  JavaScript and therefore visible to anyone who opens the page. Never put
+  secrets (API keys, tokens) under a `NEXT_PUBLIC_` name. The only variable
+  currently in this category is `NEXT_PUBLIC_SITE_URL`, which is a plain URL
+  with no secret content.
+</CalloutBox>
 
 ## Network guide
 
