@@ -58,6 +58,9 @@ Thumbs.db
 .vscode/
 .idea/
 *.swp
+*.swo
+
+## Test artifacts
 /docs/test-results/
 /docs/playwright-report/
 /docs/blob-report/
