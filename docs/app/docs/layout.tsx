@@ -10,10 +10,25 @@ import TestnetBanner from "@/components/TestnetBanner";
 import Toc from "@/components/Toc";
 import { formatLastUpdated, lastUpdatedForRoute } from "@/lib/last-updated";
 import { nav } from "@/lib/nav";
+import { SITE_LANGUAGE } from "@/lib/site-language";
 
 // The "Last updated" date is read from git history at build time, so the docs
 // layout is rendered per request rather than frozen into static HTML.
 export const dynamic = "force-dynamic";
+
+/*
+ * Manual verification checklist: responsive documentation tables
+ *
+ * Use one API page (docs/app/docs/api/overview/page.mdx) and one contract page
+ * (docs/app/docs/contracts/interface/page.mdx) to verify, at narrow and wide
+ * viewports:
+ *   1. Caption context — each table has a caption (or accessible name) that
+ *      describes the table and remains associated with it when it overflows.
+ *   2. Row reading order — screen reader / DOM order reads header cells before
+ *      data cells, and rows follow the visual order.
+ *   3. Access to overflow — horizontally scrollable tables are reachable by
+ *      keyboard and touch, and no content is clipped without a way to scroll.
+ */
 
 /** Declares a canonical URL for each docs page, derived from its request path. */
 export async function generateMetadata({
