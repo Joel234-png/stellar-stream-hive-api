@@ -92,7 +92,25 @@ const STYLES: Record<
   },
 };
 
-/** A titled, colored callout used throughout the docs for notes, warnings, and security call-outs. */
+/**
+ * A titled, colored callout used throughout the docs.
+ *
+ * Pick the variant that matches the reader's takeaway:
+ *
+ * - `info` (default) — neutral note or extra context. Use when nothing can go wrong.
+ *   Example: `<CalloutBox>Requests are rate limited to 100/min per API key.</CalloutBox>`
+ * - `warning` — caution about risky or surprising behavior. Use when the reader could
+ *   lose time or data if they skip this.
+ *   Example: `<CalloutBox variant="warning">Deleting a stream also removes its events.</CalloutBox>`
+ * - `success` — tip or best practice. Use to highlight the recommended approach.
+ *   Example: `<CalloutBox variant="success">Reuse one HTTP client across requests.</CalloutBox>`
+ * - `danger` — security or destructive-action warning. Use sparingly for irreversible
+ *   actions or credential exposure.
+ *   Example: `<CalloutBox variant="danger">Never commit your API secret to source control.</CalloutBox>`
+ *
+ * `variant` defaults to `"info"`. `title` is optional and overrides the variant's
+ * default label ("Note", "Warning", "Tip", "Security").
+ */
 export default function CalloutBox({
   variant = "info",
   title,
