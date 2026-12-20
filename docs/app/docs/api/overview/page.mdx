@@ -518,6 +518,37 @@ request could do here that a same-origin one couldn't.
 | `CORS_ALLOWED_ORIGINS` | _(unset -- any origin)_ | Comma-separated list of allowed origins; unset or `*` means any origin. |
 | `RUST_LOG` | `info` | Log filter for the service (e.g. `debug`, `info`, `warn`). |
 
+### `STREAM_CONTRACT_ID` format
+
+`STREAM_CONTRACT_ID` must be a Soroban **contract** strkey: it starts with
+`C`, is 56 characters long, and encodes a contract address -- not an
+**account** address (`G...`, also 56 characters, but a different strkey
+version byte) and not a network name like `testnet` or `mainnet` (this
+variable identifies *which contract* to index, not *which network* to talk
+to -- that's `SOROBAN_RPC_URL`'s job).
+
+```bash
+export STREAM_CONTRACT_ID="CCYM2PIMNHOJKWRV677QQNFUMNU2JKEHXTQKK6D3D7JF2UTEB5JNINYY"
+cargo run
+```
+
+<CalloutBox variant="warning" title="There is no hard validation at startup">
+  `Config::from_env` (`api/src/config.rs`) reads `STREAM_CONTRACT_ID` as a
+  plain string with no format check at all -- a `G...` account address, a
+  network name, or any other garbage is accepted just as readily as a real
+  `C...` contract id, and the process starts normally either way. The format
+  is only checked later, by `Config::has_real_contract_id`, which parses the
+  value with `stellar_strkey::Contract::from_string` and returns `false` if
+  it isn't a well-formed contract strkey. A malformed value is therefore
+  treated exactly like an *unset* one: the server logs a single startup
+  warning ("`STREAM_CONTRACT_ID` is not set to a real deployed contract
+  address yet..."), `/ready`'s `contract_configured` is `false`, and
+  `/streams` stays empty -- there is no startup failure or error response
+  that tells you the value was malformed rather than simply absent. Check
+  `contract_configured` in [`/ready`](#get-ready) after setting this
+  variable to confirm it was accepted as a real contract address.
+</CalloutBox>
+
 ## Operations
 
 ### Logging

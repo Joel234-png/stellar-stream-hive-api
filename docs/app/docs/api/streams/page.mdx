@@ -107,6 +107,70 @@ curl -i "http://localhost:8080/streams?status=active&limit=20&offset=40"
 # x-total-count: 137
 ```
 
+### Stable tie-breaking
+
+When the `sort` field has equal values across multiple streams, `order` alone
+doesn't fully determine their relative position. The handler breaks every tie
+by numeric stream id, applied in the **same direction as `order`** -- so a tie
+never produces a different answer depending on which page it lands on.
+
+Given three streams that all have `total_amount` `"1000000000"`:
+
+| `id` | `total_amount` |
+|---|---|
+| `5` | `1000000000` |
+| `3` | `1000000000` |
+| `1` | `1000000000` |
+
+```bash
+curl -s "http://localhost:8080/streams?sort=total_amount&order=desc" | jq -r '.[].id'
+# 5
+# 3
+# 1
+
+curl -s "http://localhost:8080/streams?sort=total_amount&order=asc" | jq -r '.[].id'
+# 1
+# 3
+# 5
+```
+
+With `order=desc` the tie resolves highest id first; with `order=asc` it
+resolves lowest id first -- the tie-break direction always matches the
+primary sort direction, not a fixed ascending order. This holds for every
+`sort` value, including the default `sort=id`, where the id *is* both the
+primary and tie-break key, so it's trivially stable. The same page requested
+twice against an unchanged list always returns streams in the same relative
+order.
+
+### Paging past the end of the list
+
+A valid `offset` beyond the number of matching streams is not an error: the
+handler still filters, sorts, and computes `X-Total-Count` over the *full*
+matching set, and only then applies `offset`/`limit` -- so an out-of-range
+offset just produces an empty page with the real total still reported in the
+header.
+
+```bash
+# Only 5 streams exist in total, but offset asks for the 10,000th onward
+curl -i "http://localhost:8080/streams?limit=20&offset=10000"
+```
+
+```
+HTTP/1.1 200 OK
+x-total-count: 5
+content-type: application/json
+```
+
+```json
+[]
+```
+
+The response body is `[]` (the same empty-array shape used when nothing
+matches at all), with status `200`, not a `404` or `400` -- there is nothing
+invalid about an offset past the end. Compare `X-Total-Count` against the
+`offset`/`limit` you sent to tell "no more pages" apart from "no results
+match this filter at all" (the latter also returns `x-total-count: 0`).
+
 ### Post-processing with `jq`
 
 The response body is a plain JSON array, so `jq` can filter and reshape it
@@ -191,6 +255,48 @@ wait
 
 jq -s 'add' /tmp/streams-page-*.json | jq -r '.[].id'
 ```
+
+**4. Deduplicate across pages when the list is changing concurrently.** With
+the default `sort=id&order=desc` (newest first), a newly created stream
+always gets the *highest* id and therefore sorts to the very front of the
+list -- so creating one new stream while you are paging shifts every
+already-fetched page back by one position, re-showing a stream you already
+saw:
+
+```bash
+# Before any new stream is created, the list (desc by id) is: 10 9 8 7 6 5 4 3 2 1
+curl -s "http://localhost:8080/streams?limit=2&offset=0" | jq -r '.[].id'   # -> 10 9  (page 1)
+
+# A new stream (id 11) is created here, between the two requests
+
+curl -s "http://localhost:8080/streams?limit=2&offset=2" | jq -r '.[].id'   # -> 9 8   (page 2)
+# Stream 9 appeared on both page 1 and page 2 -- it didn't move in the
+# underlying order, but the new stream 11 at the front pushed everyone
+# else's offset up by one.
+```
+
+A client paging through results can mitigate this by tracking every stream
+id it has already rendered and skipping duplicates as later pages arrive:
+
+```ts
+const seen = new Set<string>();
+
+function dedupePage(page: { id: string }[]) {
+  const fresh = page.filter((s) => !seen.has(s.id));
+  for (const s of page) seen.add(s.id);
+  return fresh;
+}
+```
+
+This fully covers the `sort=id&order=desc` case above, because insertion only
+ever shifts already-seen items forward into a later page -- it never causes
+one to be skipped entirely. Other `sort`/`order` combinations don't have that
+guarantee: a new or newly-reordered stream can land *ahead* of where you've
+already paged to, which shifts unseen items in the other direction and can
+cause one to be skipped rather than duplicated. A `Set`-based dedupe cannot
+recover a skipped item, since the client never saw it in the first place --
+for a sort/order where skips are possible and completeness matters more than
+one extra request, re-fetch from `offset=0` once paging finishes instead.
 
 ### Effective status
 
