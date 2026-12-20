@@ -12,6 +12,13 @@
 /docs/next-env.d.ts
 /docs/.turbo
 /docs/public/search-index.json
+/docs/public/markdown/
+
+## Test snapshots and coverage
+__snapshots__/
+*.snap
+/docs/coverage/
+.nyc_output/
 
 ## Env
 .env

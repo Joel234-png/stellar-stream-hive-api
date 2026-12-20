@@ -3,7 +3,7 @@ import CalloutBox from "@/components/CalloutBox";
 export const metadata = {
   title: "Integration Guide",
   description:
-    "Querying the indexer API from TypeScript, computing streamed_amount client-side, and interacting with the contracts directly.",
+    "Querying the indexer API from TypeScript, computing streamed_amount client-side, cross-checking the index against contract reads, decoding amount strings without precision loss, and refreshing without losing the last good snapshot.",
 };
 
 # Integration Guide
@@ -352,6 +352,7 @@ async function cachedGet<T>(path: string, key: string): Promise<T> {
   cache.set(key, { expiresAt: Date.now() + TTL_MS, payload });
   return payload;
 }
+```
 
 // One key per endpoint and per parameter combination -- never reuse a key
 // across endpoints, and never drop a parameter from it.
@@ -520,37 +521,22 @@ want the smoke step to also fail on an indexer that is up but has fallen behind
 -- see [API Overview: readiness](/docs/api/overview#get-ready) for what each field
 means.
 
-## Computing `streamed_amount` client-side
-
-You don't have to trust the API's (or the contract's) computed
-`streamed_amount` blindly -- it's a pure function of five values that are all
-public: `total_amount`, `start_ledger`, `end_ledger`, `cliff_ledger`, and the
-current ledger. Here is the exact formula from
-[Streaming Math](/docs/concepts/streaming-math), in TypeScript using `BigInt`
-to match the contract's `i128` semantics precisely:
-
 ```typescript
-/**
- * Mirrors api/src/streaming_math.rs::streamed_amount exactly, including the
- * multiply-before-divide ordering and every edge case. All amount/ledger
- * inputs are BigInt to avoid precision loss -- see the "why multiply before
- * divide" section of the streaming-math docs for why order matters here.
- */
-function streamedAmount(
-  totalAmount: bigint,
-  startLedger: bigint,
-  endLedger: bigint,
-  cliffLedger: bigint,
-  currentLedger: bigint,
-): bigint {
-  if (currentLedger <= startLedger) return 0n;
-  if (currentLedger >= endLedger) return totalAmount;
-  if (currentLedger < cliffLedger) return 0n;
+let state: RefreshState = { snapshot: null, error: null };
 
-  const elapsed = currentLedger - startLedger;
-  const duration = endLedger - startLedger;
-  return (totalAmount * elapsed) / duration;
-}
+// Initial load: on failure there is no last good snapshot, so render the
+// error as the primary state.
+state = await refresh("1", state);
+
+// Later refreshes (timer, window focus, manual retry): on failure the old
+// snapshot is still rendered and `error` explains why the numbers are stale.
+state = await refresh("1", state);
+
+// Rendering keeps both, side by side -- never `error ?? snapshot`.
+// state.snapshot.data        -> the values still on screen
+// state.snapshot.updatedAt   -> how old those values are (staleness display)
+// state.snapshot.fetchedAtLedger -> optional staleness marker from /ready
+// state.error                -> shown as a banner next to the values, or null
 ```
 
 To get the current ledger, call `GET /ready` and read its `latest_ledger`

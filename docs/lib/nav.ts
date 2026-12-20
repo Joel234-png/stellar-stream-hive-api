@@ -118,13 +118,18 @@ export const nav: NavGroup[] = [
       {
         title: "Integration",
         href: "/docs/integration",
-        description: "Querying the indexer API from TypeScript, computing streamed_amount client-side, and interacting with the contracts directly.",
+        description: "Querying the indexer API from TypeScript, computing streamed_amount client-side, cross-checking the index against contract reads, decoding amount strings without precision loss, and refreshing without losing the last good snapshot.",
       },
     ],
   },
   {
     title: "Resources",
     items: [
+      {
+        title: "FAQ",
+        href: "/docs/faq",
+        description: "Short answers to common questions about stream status, API amounts, cancellation, cliffs, backfill, and indexer readiness, with links to the full docs.",
+      },
       {
         title: "Links and Resources",
         href: "/docs/resources",
