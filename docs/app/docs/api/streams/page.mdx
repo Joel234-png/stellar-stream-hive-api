@@ -51,6 +51,31 @@ Every stream object returned by these endpoints has this shape:
 | `streamed_amount` / `withdrawable_amount` | string (i128) | Computed live -- see [Streaming Math](/docs/concepts/streaming-math). |
 | `progress_percent` | number | Integer 0-100, `streamed_amount / total_amount * 100`, rounded down. `0` when `total_amount` is `0`. |
 
+## Field nullability
+
+None of the fields in the [stream view shape](#stream-view-shape) above are
+nullable. Every field on the API's `StreamView` struct (`id`, `sender`,
+`recipient`, `token`, `total_amount`, `withdrawn`, `start_ledger`,
+`end_ledger`, `cliff_ledger`, `cancellable`, `status`, `created_at`,
+`streamed_amount`, `withdrawable_amount`, `progress_percent`) is a plain,
+non-`Option` type, so none of them can serialize as JSON `null`. A client
+that defensively null-checks every field will never see one fire for a real
+response, but the checks are harmless.
+
+| Field | Type | Nullable? | Condition for `null` |
+|---|---|---|---|
+| every field listed above | various | No | Never. None of `Stream`'s or `StreamView`'s fields are `Option<T>`. |
+
+The contract does track one piece of information the API deliberately does
+**not** expose as a field at all, nullable or otherwise: the ledger at which
+a stream was cancelled (`cancelled_at_ledger` on the contract side). Rather
+than surface that as, say, a field that's `null` until cancellation and a
+number afterward, the API omits it entirely -- use `status == "cancelled"`
+to detect cancellation, as the [contract vs API field table](#contract-stream-vs-api-stream)
+below already documents. If a future API version adds a genuinely optional
+field, it will follow the same convention as the rest of this page: a plain
+JSON `null`, documented here with the real condition that produces it.
+
 ## Contract `Stream` vs API `Stream`
 
 The API's `Stream` view is the contract's stored `Stream` struct with a few
@@ -84,6 +109,44 @@ every field on both sides. Fields that exist on only one side are marked
   converting. Likewise, `cancelled_at_ledger` is only available from the
   contract -- the API surfaces cancellation through `status` alone.
 </CalloutBox>
+
+## Stream IDs are scoped to one deployment
+
+The `id` field is **not** globally unique -- it's only unique within the one
+`STREAM_CONTRACT_ID` this API process is configured to watch (see
+[Environment variables](/docs/api/overview#environment-variables) in the API
+Overview and [Deployed contract addresses](/docs/getting-started#deployed-contract-addresses)
+in Getting Started). Each process holds exactly one `stream_contract_id` and
+keys its in-memory store by the bare stream id alone (`HashMap<String,
+Stream>`), because the id itself is assigned by that one Stream contract's
+own on-chain counter, starting at `1` for the first stream *that contract*
+ever creates.
+
+That counter restarts independently for every deployment. A testnet
+instance of the contract and a mainnet instance both have a stream `"1"`;
+redeploying the contract (a fresh `C...` address) starts a brand new counter
+at `1` again too, even though the old contract's stream `1` still exists
+on-chain under its own address. Concretely:
+
+```text
+testnet API  (STREAM_CONTRACT_ID = CTESTNET...ABC)  ->  stream "1": payroll for Alice
+mainnet API  (STREAM_CONTRACT_ID = CMAINNET...XYZ)  ->  stream "1": a completely different stream
+```
+
+A client that talks to more than one deployment -- or that might ever point
+at a redeployed contract -- should never use the bare `id` alone as a cache
+or storage key. Key on the pair instead:
+
+```text
+(stream_contract_id, id)   // e.g. ("CMAINNET...XYZ", "1")
+```
+
+so that two unrelated streams that happen to share a numeric id can never
+collide in client-side storage. A client only talking to a single, fixed
+deployment for its whole lifetime can safely use the bare `id`, since there
+is only ever one contract in scope -- but as soon as an environment
+variable, config file, or user action can change which contract the client
+points at, the composite key is the only one that stays correct.
 
 ## Filtering and pagination
 
@@ -316,6 +379,84 @@ for the stored-versus-effective distinction.
 | `latest_ledger < start_ledger` | `pending` |
 | `start_ledger <= latest_ledger < end_ledger` | `active` |
 | `latest_ledger >= end_ledger` | `completed` |
+
+### Handling unknown `status` values
+
+Today, `status` can only ever be one of four values: `"pending"`,
+`"active"`, `"completed"`, `"cancelled"`. The API's `StreamStatus` is a Rust
+enum with exactly those four variants, serialized via `serde`, so this
+version of the API cannot emit anything else -- there is no code path that
+produces a fifth string. A client talking only to this version will never
+actually observe an unrecognized value.
+
+That said, treat `status` as an open string on the client rather than a
+closed set, as a forward-compatibility habit: if a future API version adds
+a fifth lifecycle state, a client hard-coded against today's four values
+should degrade gracefully instead of crashing or silently mis-rendering.
+Fall back to a generic display state for anything unrecognized, but keep the
+raw string around for logs and diagnostics instead of discarding it:
+
+```typescript
+type KnownStatus = "pending" | "active" | "completed" | "cancelled";
+
+function displayStatus(status: string): { label: string; raw: string } {
+  switch (status as KnownStatus) {
+    case "pending":
+      return { label: "Pending", raw: status };
+    case "active":
+      return { label: "Active", raw: status };
+    case "completed":
+      return { label: "Completed", raw: status };
+    case "cancelled":
+      return { label: "Cancelled", raw: status };
+    default:
+      // Not one of today's four values. Render a safe fallback, but keep
+      // `raw` so logs/diagnostics still show exactly what the API sent.
+      console.warn(`unrecognized stream status: ${status}`);
+      return { label: "Unknown", raw: status };
+  }
+}
+```
+
+### How list and detail views can differ across ledgers
+
+`streamed_amount`, `withdrawable_amount`, and `progress_percent` are
+computed fresh on every request from the current ledger
+(`Stream::to_view`) -- they are never stored or cached between requests.
+For an active (non-cancelled) stream, this means two requests for the
+*same* stream made a few ledgers apart -- even a list request followed
+immediately by a detail request -- can legitimately return different
+numbers, because real ledgers advanced between them. This is expected, not
+a consistency bug.
+
+Concretely, using the streaming-math formula
+(`total_amount * elapsed / total_duration`, see
+[Streaming Math](/docs/concepts/streaming-math)): a 3,000 XLM stream
+(`total_amount = 30000000000` stroops) running from ledger `1,000,000` to
+`1,518,400` (518,400 ledgers, roughly 30 days at ~5s/ledger) is about 50%
+streamed at ledger `1,259,200`:
+
+```bash
+# List request at ledger 1,259,200
+curl -s http://localhost:8080/streams/7 | jq '.streamed_amount, .progress_percent'
+# "15000000000"
+# 50
+
+# A few ledgers later (say, ledger 1,259,210, ~50s later): detail request
+# for the *same* stream, nothing else about it changed
+curl -s http://localhost:8080/streams/7 | jq '.streamed_amount, .progress_percent'
+# "15000578703"
+# 50
+```
+
+`streamed_amount` ticked up by the amount that vested over those 10
+ledgers; `progress_percent` can lag behind since it's an integer percentage
+rounded down. `total_amount`, `withdrawn`, and every other on-chain field
+stay identical between the two calls -- only the three live-computed
+fields move. A `pending` stream (before `start_ledger`) or a `cancelled`
+one will show the *same* `streamed_amount` across requests, since accrual
+hasn't started yet or is frozen at the cancellation point respectively; the
+drift described here is specific to a stream in the `active` state.
 
 Address path parameters on `/senders/:address` and `/recipients/:address` are
 validated: anything that is not a well-formed `G...` account or `C...`
