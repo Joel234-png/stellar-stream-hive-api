@@ -86,7 +86,7 @@ export default function SiteHeader() {
         </span>
         Stellar Stream Hive
       </Link>
-      <nav aria-label="Primary" className="flex items-center gap-5 text-sm">
+      <nav aria-label="Primary site navigation" className="flex items-center gap-5 text-sm">
         <button
           type="button"
           onClick={() => setOpen(true)}
