@@ -95,7 +95,10 @@ header. A common need is "all streams for an address", which means walking
 every page. The examples below follow `X-Total-Count` with `limit=200`,
 increasing `offset` until every item has been collected, and throw on a non-OK
 response using the same error shape as the `get` helper above. Pick the tab for
-your language &mdash; the choice is remembered on this device.
+your language &mdash; the choice is remembered on this device. Once you have the
+full list in hand, see
+[Grouping streams by token contract](#grouping-streams-by-token-contract)
+before summing or displaying anything per token.
 
 <Tabs group="integration-paging">
 <Tab label="TypeScript">
@@ -452,7 +455,11 @@ field. The same response also reports `synced`, `contract_configured`, and
 `indexed_streams`, so it doubles as a health check. If you'd rather not depend
 on the API for this value, you can fetch the latest ledger from Horizon or call
 `getLatestLedger` on the Soroban RPC server directly -- both are authoritative
-and give you the same ledger sequence number.
+and give you the same ledger sequence number. Note that `latest_ledger` moves
+as the network closes ledgers, so a stream can already be on chain while the
+indexer is still catching up to that ledger -- see
+[From wallet confirmation to visibility in the API](#from-wallet-confirmation-to-visibility-in-the-api)
+for how to observe that transition instead of guessing.
 
 ## Event wire format
 
