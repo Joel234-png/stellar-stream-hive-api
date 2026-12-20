@@ -204,15 +204,57 @@ Only visible to the sender, and only when the stream was created with
   shown in the confirmation dialog before signing.
 </CalloutBox>
 
-## Why the end date may come before your final claim
+## Reviewing an upcoming payment stream
 
-A stream's end date is when **accrual stops**, not when funds must be claimed.
-At `end_ledger` the full `total_amount` has been earned, but nothing is sent to
-the recipient automatically. Any earned balance stays in the stream until the
-recipient withdraws it, which can be at any later time. The final claim date is
-therefore whenever the recipient makes their last withdrawal, and it can be
-days or months after the end date. Funds earned before the end date are never
-lost by claiming late.
+Before signing, check every field in the creation form. Example using
+test-only values on **Test Net**:
+
+| Field | Example value | What to check |
+| --- | --- | --- |
+| Recipient | `GBTESTRECIPIENTPLACEHOLDERXXXXXXXXXXXXXXXXXXXXXXXXXXXX` | Starts with `G`, matches the address the recipient gave you character for character. |
+| Amount | `100` (test XLM) | Correct token and decimal places; your balance covers it. |
+| Schedule | Start in 1 hour, end in 7 days | Start is in the future, end is after start, and the duration matches the agreed payment period. |
+
+Only approve the transaction in Freighter once all three match. Freighter's
+signing prompt should show the same network (**Test Net**) as the app.
+
+## Telling "no streams" apart from filtered-out streams
+
+An empty **Your streams** list can mean two different things:
+
+- **No streams exist** for the connected account: the list shows an empty
+  state and no filters, search text, or status tabs are active.
+- **Streams are hidden by filters**: a status tab other than **All** is
+  selected, the search box contains text, or a filter chip/badge is shown.
+
+To recover the original result set, clear the search box, reset any active
+filters, and select the **All** tab. If the list is still empty, also confirm
+you are connected with the expected account and network.
+
+## Sharing a stream link with its network context
+
+A stream ID is only meaningful on the network it was created on. When sharing
+a stream, copy:
+
+- The full stream URL from the browser address bar.
+- The network name (for example, **Test Net**) and, if relevant, the app's
+  base URL.
+
+The receiving user should open the link, confirm the app's network matches
+the one you shared, and switch Freighter to that same network. If the stream
+is not found, the most likely cause is a network mismatch.
+
+## Locating a confirmed transaction in the explorer
+
+After a transaction confirms, copy its hash, for example the placeholder
+`0000000000000000000000000000000000000000000000000000000000000000`, and search
+for it in a Stellar block explorer such as
+[Stellar Expert](https://stellar.expert/explorer/testnet).
+
+Make sure the explorer is set to the same network as the app: the network
+appears in the explorer URL (`/testnet` or `/public`) or its network
+selector. A hash that exists on Test Net will not be found on Mainnet, so a
+"not found" result usually means the explorer is on the wrong network.
 
 ## Troubleshooting
 
