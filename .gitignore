@@ -18,18 +18,19 @@
 *.env
 !.env.example
 
-## Build artifacts and test output
-**/__snapshots__/
-**/coverage/
-*.tsbuildinfo
+## Test / snapshot artifacts
+/testsnapshot/
+/test-snapshot/
+/testsnapshot*
+**/__tests__/**/__snapshots__/
+/docs/test-results/
+/docs/playwright-report/
+/docs/blob-report/
+/docs/coverage/
+/coverage/
 *.log
 
-## Docs-site generated output and tooling caches
-/docs/.lighthouseci/
-/docs/.vercel
-/docs/public/markdown/
-
-## OS / editor
+## Node / editor
 .DS_Store
 Thumbs.db
 .vscode/
@@ -38,3 +39,13 @@ Thumbs.db
 /docs/test-results/
 /docs/playwright-report/
 /docs/blob-report/
+
+## Test snapshots and coverage
+**/__snapshots__/
+**/*.snap
+coverage/
+
+## Logs and caches
+*.log
+**/.turbo
+.cache/

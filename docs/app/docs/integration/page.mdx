@@ -96,7 +96,10 @@ header. A common need is "all streams for an address", which means walking
 every page. The examples below follow `X-Total-Count` with `limit=200`,
 increasing `offset` until every item has been collected, and throw on a non-OK
 response using the same error shape as the `get` helper above. Pick the tab for
-your language &mdash; the choice is remembered on this device.
+your language &mdash; the choice is remembered on this device. Once you have the
+full list in hand, see
+[Grouping streams by token contract](#grouping-streams-by-token-contract)
+before summing or displaying anything per token.
 
 <Tabs group="integration-paging">
 <Tab label="TypeScript">
@@ -555,7 +558,11 @@ field. The same response also reports `synced`, `contract_configured`, and
 `indexed_streams`, so it doubles as a health check. If you'd rather not depend
 on the API for this value, you can fetch the latest ledger from Horizon or call
 `getLatestLedger` on the Soroban RPC server directly -- both are authoritative
-and give you the same ledger sequence number.
+and give you the same ledger sequence number. Note that `latest_ledger` moves
+as the network closes ledgers, so a stream can already be on chain while the
+indexer is still catching up to that ledger -- see
+[From wallet confirmation to visibility in the API](#from-wallet-confirmation-to-visibility-in-the-api)
+for how to observe that transition instead of guessing.
 
 ## Event wire format
 
@@ -564,3 +571,310 @@ XDR strings, and the indexer decodes them with `ScVal::from_xdr_base64` before
 mapping them onto the stream fields shown above. If you're decoding events
 yourself, see [API Overview: Event wire format](/docs/api/overview#event-wire-format) for what XDR and
 `ScVal` are and where Stellar documents the format.
+
+## Polling with a refresh interval
+
+When you need live updates, poll on a timer rather than holding a long-lived
+connection. The helper below waits for each fetch to finish before scheduling
+the next tick, so slow responses never cause overlapping reads. It also accepts
+an `AbortController` signal so an in-flight request is cancelled immediately
+when you call `stop()`.
+
+```typescript
+interface PollOptions<T> {
+  /** How long to wait between the end of one fetch and the start of the next, in ms. */
+  intervalMs: number;
+  /** Called with the latest data after each successful fetch. */
+  onData: (data: T) => void;
+  /** Called when a fetch fails (network error or non-OK status). Polling continues. */
+  onError?: (err: Error) => void;
+}
+
+interface PollHandle {
+  /** Cancel polling immediately, aborting any in-flight request. */
+  stop: () => void;
+}
+
+function startPolling<T>(
+  fetcher: (signal: AbortSignal) => Promise<T>,
+  options: PollOptions<T>,
+): PollHandle {
+  const { intervalMs, onData, onError } = options;
+  let stopped = false;
+  let controller = new AbortController();
+
+  async function tick(): Promise<void> {
+    controller = new AbortController();
+    try {
+      const data = await fetcher(controller.signal);
+      if (!stopped) onData(data);
+    } catch (err) {
+      if (stopped) return; // AbortError from stop() -- ignore.
+      onError?.(err instanceof Error ? err : new Error(String(err)));
+    }
+
+    if (!stopped) {
+      // Schedule the next tick only after this one has fully resolved.
+      setTimeout(tick, intervalMs);
+    }
+  }
+
+  tick();
+
+  return {
+    stop() {
+      stopped = true;
+      controller.abort();
+    },
+  };
+}
+
+// Example: poll a single stream every 5 seconds and log updates.
+const client = new StreamHiveClient("http://localhost:8080");
+
+const handle = startPolling<StreamView>(
+  (signal) =>
+    fetch(`http://localhost:8080/streams/${encodeURIComponent("stream-id-123")}`, { signal }).then(
+      async (res) => {
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({}));
+          throw new Error(`${res.status} ${body.error ?? "unknown_error"}: ${body.message ?? res.statusText}`);
+        }
+        return res.json() as Promise<StreamView>;
+      },
+    ),
+  {
+    intervalMs: 5_000,
+    onData: (stream) => console.log("updated stream:", stream.id, stream.status),
+    onError: (err) => console.error("poll error:", err.message),
+  },
+);
+
+// Stop polling after 60 seconds.
+setTimeout(() => handle.stop(), 60_000);
+```
+
+## Handling a missing ledger reference
+
+The `GET /ready` endpoint returns the indexer's `latest_ledger`. If the indexer
+is not yet synced, or if that request fails, you have no ledger reference to
+pass to `streamedAmount`. In that case, keep the indexed amounts the API already
+computed (`streamed_amount`, `withdrawable_amount`, `progress_percent`) exactly
+as returned — never recompute them without a confirmed ledger — and mark any
+ledger-based schedule date as `"unavailable"` in the UI.
+
+```typescript
+interface ReadyResponse {
+  synced: boolean;
+  latest_ledger: number | null;
+  contract_configured: boolean;
+  indexed_streams: number;
+}
+
+/** Fetches the current ledger from /ready, or returns null on failure. */
+async function fetchLatestLedger(baseUrl: string): Promise<number | null> {
+  try {
+    const res = await fetch(`${baseUrl}/ready`);
+    if (!res.ok) return null;
+    const body = (await res.json()) as ReadyResponse;
+    return body.latest_ledger ?? null;
+  } catch {
+    return null;
+  }
+}
+
+interface StreamDisplay {
+  id: string;
+  status: string;
+  /** Exact indexed amount in stroops, as returned by the API. */
+  streamed_amount: string;
+  /** Exact indexed withdrawable amount in stroops, as returned by the API. */
+  withdrawable_amount: string;
+  /** Exact indexed progress from the API (0–100). */
+  progress_percent: number;
+  /** ISO string, or "unavailable" when no ledger reference is available. */
+  start_date: string;
+  end_date: string;
+  cliff_date: string;
+}
+
+/**
+ * Builds a display object for a stream.
+ *
+ * When latestLedger is null the indexed amounts are preserved verbatim and
+ * schedule dates are reported as "unavailable" rather than being guessed.
+ */
+function renderStream(
+  stream: StreamView,
+  latestLedger: number | null,
+): StreamDisplay {
+  // Schedule dates require a ledger reference -- without one we cannot
+  // convert ledger numbers to wall-clock times at all.
+  const ledgerToDate =
+    latestLedger !== null
+      ? (ledger: number): string =>
+          ledgerToUtcDate(ledger, latestLedger, Date.now()).toISOString()
+      : (_ledger: number): string => "unavailable";
+
+  return {
+    id: stream.id,
+    status: stream.status,
+    // Use the API's pre-computed values exactly -- do not recompute without a ledger.
+    streamed_amount: stream.streamed_amount,
+    withdrawable_amount: stream.withdrawable_amount,
+    progress_percent: stream.progress_percent,
+    start_date: ledgerToDate(stream.start_ledger),
+    end_date: ledgerToDate(stream.end_ledger),
+    cliff_date:
+      stream.cliff_ledger > stream.start_ledger
+        ? ledgerToDate(stream.cliff_ledger)
+        : "none",
+  };
+}
+
+// Example: render a stream with a live ledger reference, or fall back gracefully.
+const baseUrl = "http://localhost:8080";
+const [stream, latestLedger] = await Promise.all([
+  client.getStream("stream-id-123"),
+  fetchLatestLedger(baseUrl),
+]);
+
+const display = renderStream(stream, latestLedger);
+console.log(display);
+// If latestLedger was null:
+// { start_date: "unavailable", end_date: "unavailable", cliff_date: "unavailable", ... }
+```
+
+## Checking content type before decoding
+
+Proxy servers, CDNs, and load balancers sometimes return an HTML error page
+with a 502 or 503 status instead of a JSON body. Calling `.json()` on that
+response throws a confusing parse error. The wrapper below reads the
+`Content-Type` header first, and when it is not `application/json`, captures
+the first 200 characters of the body and surfaces a diagnostic message.
+
+```typescript
+async function safeFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, init);
+
+  const contentType = res.headers.get("Content-Type") ?? "";
+  if (!contentType.includes("application/json")) {
+    // Not JSON -- read the body as text to aid diagnosis.
+    const preview = (await res.text().catch(() => "")).slice(0, 200);
+    throw new Error(
+      `Expected application/json but got "${contentType}" ` +
+        `(HTTP ${res.status}). Body preview: ${preview}`,
+    );
+  }
+
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(
+      `${res.status} ${body.error ?? "unknown_error"}: ${body.message ?? res.statusText}`,
+    );
+  }
+
+  return res.json() as Promise<T>;
+}
+
+// Example: list all streams, with a clear error if a proxy returns HTML.
+const streams = await safeFetch<StreamView[]>("http://localhost:8080/streams");
+console.log(`fetched ${streams.length} streams`);
+```
+
+## Displaying dates across time zones
+
+Ledger sequence numbers are the authoritative reference for stream schedules,
+not wall-clock timestamps. The same ledger 1 234 567 marks the same point in
+the stream's life for every observer, regardless of their local time zone. When
+you need to show a human-readable date, convert the ledger number to UTC first,
+then format it for the viewer's locale separately — this way the underlying
+value is always unambiguous.
+
+The helper below anchors the conversion on a known ledger + timestamp pair and
+uses the ~5-second average Stellar ledger close time for the offset:
+
+```typescript
+const LEDGER_CLOSE_TIME_S = 5; // seconds; Stellar averages ~5 s per ledger
+
+/**
+ * Converts a ledger sequence number to a UTC Date.
+ *
+ * @param ledger        The ledger sequence to convert.
+ * @param anchorLedger  A known ledger sequence number (e.g. latest_ledger from /ready).
+ * @param anchorMs      The wall-clock time for anchorLedger, in milliseconds since epoch.
+ */
+function ledgerToUtcDate(
+  ledger: number,
+  anchorLedger: number,
+  anchorMs: number,
+): Date {
+  const deltaLedgers = ledger - anchorLedger;
+  const deltaMs = deltaLedgers * LEDGER_CLOSE_TIME_S * 1_000;
+  return new Date(anchorMs + deltaMs);
+}
+
+interface StreamScheduleDisplay {
+  start: { ledger: number; utcIso: string; localEstimate: string };
+  end: { ledger: number; utcIso: string; localEstimate: string };
+  cliff: { ledger: number; utcIso: string; localEstimate: string } | null;
+}
+
+/**
+ * Returns UTC ISO strings and local-timezone estimates for a stream's schedule.
+ * The UTC ISO strings are the authoritative display values; the local estimates
+ * are conveniences for human readers and drift as ledger close times vary.
+ */
+function formatStreamSchedule(
+  stream: StreamView,
+  anchorLedger: number,
+  anchorMs: number,
+  locale = "default",
+): StreamScheduleDisplay {
+  const fmt = new Intl.DateTimeFormat(locale, {
+    dateStyle: "medium",
+    timeStyle: "short",
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  });
+
+  const toDisplay = (ledger: number) => {
+    const date = ledgerToUtcDate(ledger, anchorLedger, anchorMs);
+    return { ledger, utcIso: date.toISOString(), localEstimate: fmt.format(date) };
+  };
+
+  const hasCliffLedger = stream.cliff_ledger > stream.start_ledger;
+
+  return {
+    start: toDisplay(stream.start_ledger),
+    end: toDisplay(stream.end_ledger),
+    cliff: hasCliffLedger ? toDisplay(stream.cliff_ledger) : null,
+  };
+}
+
+// Example: fetch a stream and the current ledger, then display its schedule.
+const [exampleStream, readyRes] = await Promise.all([
+  client.getStream("stream-id-123"),
+  fetch("http://localhost:8080/ready").then((r) => r.json() as Promise<ReadyResponse>),
+]);
+
+const schedule = formatStreamSchedule(
+  exampleStream,
+  readyRes.latest_ledger!,
+  Date.now(),
+);
+
+console.log("Stream schedule:");
+console.log(`  start : ${schedule.start.utcIso}  (local: ${schedule.start.localEstimate})`);
+console.log(`  end   : ${schedule.end.utcIso}  (local: ${schedule.end.localEstimate})`);
+if (schedule.cliff) {
+  console.log(`  cliff : ${schedule.cliff.utcIso}  (local: ${schedule.cliff.localEstimate})`);
+}
+```
+
+<CalloutBox variant="warning" title="Wall-clock estimates drift; ledger numbers don't">
+  Stellar's average ledger close time is ~5 seconds, but individual closes vary.
+  Over a long stream the wall-clock estimate produced by `ledgerToUtcDate` will
+  drift from actual network time. Always display the ledger numbers alongside
+  any date string, and treat the local estimate as an approximation. The ledger
+  sequence numbers themselves are exact and never drift.
+</CalloutBox>
