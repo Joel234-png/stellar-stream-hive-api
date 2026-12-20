@@ -104,11 +104,14 @@ export default function CalloutBox({
 }) {
   const style = STYLES[variant];
   return (
-    <div className={`my-6 rounded-lg border-l-4 px-4 py-3 ${style.wrapper}`} role="note">
-      <p className="mb-1 flex items-center gap-2 font-semibold">
+    <div
+      className={`my-6 min-w-0 max-w-full rounded-lg border-l-4 px-4 py-3 break-words [overflow-wrap:anywhere] ${style.wrapper}`}
+      role="note"
+    >
+      <p className="mb-1 flex min-w-0 items-center gap-2 font-semibold">
         {style.icon}
         <span className="sr-only">{style.label}: </span>
-        {title ?? style.label}
+        <span className="min-w-0 break-words">{title ?? style.label}</span>
       </p>
       <div
         className={`text-sm leading-relaxed [&>p]:m-0 [&>p+p]:mt-2 [&_a]:rounded-sm [&_a]:focus-visible:outline-2 [&_a]:focus-visible:outline-offset-2 ${style.link}`}

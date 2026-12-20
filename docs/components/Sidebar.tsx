@@ -65,11 +65,13 @@ export default function Sidebar() {
   };
 
   // Collapse again after following a link so the article is visible.
+  // Keyed on `pathname` only so same-page hash changes keep the menu state.
   useEffect(() => {
     setOpen(false);
   }, [pathname]);
 
   // Keep the active link visible in the scrollable sidebar on load and route change.
+  // Keyed on `pathname` only so same-page hash changes do not re-scroll.
   useEffect(() => {
     const active = navRef.current?.querySelector<HTMLElement>(
       '[aria-current="page"]',
