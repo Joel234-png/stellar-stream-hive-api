@@ -78,6 +78,167 @@ table tbody tr:nth-child(even) {
   background: rgb(15 23 42 / 0.5);
 }
 
+/* Callouts: keep multi-paragraph content readable at phone widths and
+   normalise spacing for nested block content. */
+.callout,
+[role="note"] {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  min-width: 0;
+}
+
+.callout > *,
+[role="note"] > * {
+  min-width: 0;
+}
+
+.callout p,
+[role="note"] p {
+  margin-top: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.callout p:first-child,
+[role="note"] p:first-child {
+  margin-top: 0;
+}
+
+.callout p:last-child,
+[role="note"] p:last-child {
+  margin-bottom: 0;
+}
+
+.callout ul,
+.callout ol,
+[role="note"] ul,
+[role="note"] ol {
+  margin-top: 0.5rem;
+  margin-bottom: 0.5rem;
+  padding-left: 1.25rem;
+}
+
+.callout ul:first-child,
+.callout ol:first-child,
+[role="note"] ul:first-child,
+[role="note"] ol:first-child {
+  margin-top: 0;
+}
+
+.callout ul:last-child,
+.callout ol:last-child,
+[role="note"] ul:last-child,
+[role="note"] ol:last-child {
+  margin-bottom: 0;
+}
+
+.callout li,
+[role="note"] li {
+  margin-top: 0.25rem;
+  margin-bottom: 0.25rem;
+}
+
+.callout li > p,
+[role="note"] li > p {
+  margin-top: 0.25rem;
+  margin-bottom: 0.25rem;
+}
+
+.callout a,
+[role="note"] a {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Inline code inside callouts: consistent shape, monospace, and
+   per-variant colours that meet contrast against each callout background. */
+.callout code,
+[role="note"] code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    "Liberation Mono", "Courier New", monospace;
+  font-size: 0.875em;
+  padding: 0.125rem 0.375rem;
+  border-radius: 0.25rem;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  background-color: #f1f5f9;
+  color: #0f172a;
+}
+
+.dark .callout code,
+.dark [role="note"] code {
+  background-color: #1e293b;
+  color: #e2e8f0;
+}
+
+/* Info variant */
+.callout[data-variant="info"] code,
+[role="note"][data-variant="info"] code {
+  background-color: #dbeafe;
+  color: #1e3a8a;
+}
+
+.dark .callout[data-variant="info"] code,
+.dark [role="note"][data-variant="info"] code {
+  background-color: #1e3a8a;
+  color: #dbeafe;
+}
+
+/* Success variant */
+.callout[data-variant="success"] code,
+[role="note"][data-variant="success"] code {
+  background-color: #dcfce7;
+  color: #14532d;
+}
+
+.dark .callout[data-variant="success"] code,
+.dark [role="note"][data-variant="success"] code {
+  background-color: #14532d;
+  color: #dcfce7;
+}
+
+/* Warning variant */
+.callout[data-variant="warning"] code,
+[role="note"][data-variant="warning"] code {
+  background-color: #fef3c7;
+  color: #78350f;
+}
+
+.dark .callout[data-variant="warning"] code,
+.dark [role="note"][data-variant="warning"] code {
+  background-color: #78350f;
+  color: #fef3c7;
+}
+
+/* Danger / error variant */
+.callout[data-variant="danger"] code,
+.callout[data-variant="error"] code,
+[role="note"][data-variant="danger"] code,
+[role="note"][data-variant="error"] code {
+  background-color: #fee2e2;
+  color: #7f1d1d;
+}
+
+.dark .callout[data-variant="danger"] code,
+.dark .callout[data-variant="error"] code,
+.dark [role="note"][data-variant="danger"] code,
+.dark [role="note"][data-variant="error"] code {
+  background-color: #7f1d1d;
+  color: #fee2e2;
+}
+
+/* Note / neutral variant */
+.callout[data-variant="note"] code,
+[role="note"][data-variant="note"] code {
+  background-color: #e2e8f0;
+  color: #0f172a;
+}
+
+.dark .callout[data-variant="note"] code,
+.dark [role="note"][data-variant="note"] code {
+  background-color: #334155;
+  color: #f1f5f9;
+}
+
 /* Print: drop navigation chrome, force light colours, keep code and tables whole. */
 @media print {
   header,
