@@ -270,6 +270,26 @@ selector. A hash that exists on Test Net will not be found on Mainnet, so a
 
 ## Troubleshooting
 
+### Transaction signature rejected in Freighter
+
+If you reject or dismiss a transaction-signing request in Freighter, the app
+shows an inline **"Transaction was rejected in your wallet."** error instead
+of a success message. The rejected transaction is not submitted, so the
+requested action has not happened on-chain. Do not treat closing the wallet
+prompt or seeing the error as confirmation.
+
+You can return to the action you intended:
+
+- **Create a stream:** the confirmation details remain visible. Choose
+  **Confirm and sign** to try again, or **Back** to edit the details.
+- **Withdraw:** the withdrawal panel stays open, including a custom amount if
+  you entered one. Review or change it, then choose **Confirm withdrawal** to
+  try again; **Cancel** closes the panel without withdrawing.
+- **Cancel a stream:** the dialog shows the error. Choose **Keep streaming**
+  to close it without cancelling, then choose **Cancel stream** again when
+  you are ready. The app recalculates the split before showing the
+  confirmation again.
+
 ### "Wrong network" badge
 
 **Symptom:** the app shows a **Wrong network** badge (often next to your
