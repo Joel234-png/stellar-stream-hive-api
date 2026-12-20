@@ -90,7 +90,7 @@ export default function CodeBlock(props: {
   "data-title"?: string;
   "data-highlight"?: string;
 }) {
-  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
   const [wrap, setWrap] = useState(false);
   const { children, ...rest } = props;
 
@@ -105,16 +105,18 @@ export default function CodeBlock(props: {
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(copyText);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
+      setCopyStatus("copied");
+      window.setTimeout(() => setCopyStatus("idle"), 1500);
     } catch {
-      // Clipboard API unavailable (e.g. non-secure context) -- the code block
-      // remains fully selectable by hand, so this is a silent no-op.
+      // Clipboard API unavailable or permission denied -- surface an accessible
+      // fallback so the user knows to select the code and copy it manually.
+      setCopyStatus("failed");
+      window.setTimeout(() => setCopyStatus("idle"), 6000);
     }
   };
 
   return (
-    <div className="group relative my-6 overflow-hidden rounded-lg border border-slate-800 bg-slate-950">
+    <div className="group relative my-6 min-w-0 max-w-full overflow-hidden rounded-lg border border-slate-800 bg-slate-950">
       <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-4 py-1.5">
         <span className="text-xs font-medium text-slate-400">{label}</span>
         <div className="flex items-center gap-1">
@@ -138,15 +140,28 @@ export default function CodeBlock(props: {
             </button>
           )}
         </div>
-        <span className="sr-only" aria-live="polite">
-          {copied ? "Code copied to clipboard" : ""}
+        <span role="status" aria-live="polite" className="sr-only">
+          {copyStatus === "copied"
+            ? "Code copied to clipboard"
+            : copyStatus === "failed"
+              ? "Automatic copy failed. Select the code and copy it manually with Ctrl+C or Cmd+C."
+              : ""}
         </span>
       </div>
+      {copyStatus === "failed" ? (
+        <p
+          role="status"
+          aria-live="polite"
+          className="border-b border-slate-800 bg-amber-950/40 px-4 py-1.5 text-xs text-amber-200"
+        >
+          Automatic copy failed. Select the code below and copy it manually with Ctrl+C or Cmd+C.
+        </p>
+      ) : null}
       <pre
         dir="ltr"
         tabIndex={0}
         aria-label={`${label} code block`}
-        className={`overflow-x-auto p-4 text-sm leading-relaxed text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-400 ${wrap ? "whitespace-pre-wrap" : "whitespace-pre"}`}
+        className={`w-full max-w-full select-text overflow-x-auto p-4 text-sm leading-relaxed text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-400 ${wrap ? "whitespace-pre-wrap" : "whitespace-pre"}`}
         {...rest}
       >
         {children}
